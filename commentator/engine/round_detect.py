@@ -196,6 +196,25 @@ class RoundDetectMixin:
             await asyncio.sleep(0.1)
         return True
 
+    async def _remote_known(self, fires0: int, impact: float) -> bool:
+        """`_remote_shot`, once GSPro's log has this shot's fire (or `_gspro_fired` would give up on it).
+        A local shot's "Shot Fired" comes before the Vars line the log's shot feed sends it from, but an
+        online player's marker ("Online Generic Shot") only after it: the follower can still be a read
+        behind it when the feed's shot gets here, and the shot mustn't be taken for this PC's meanwhile."""
+        if self._fire_log_followed():
+            deadline = impact + UNPLAYED_SHOT_WAIT_SECONDS
+            while self.gspro.fire_of(fires0, impact) is None:
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.05)
+        return self._remote_shot(fires0, impact)
+
+    def _remote_shot(self, fires0: int, impact: float) -> bool:
+        """An online player's shot (GSPro's log: played on this PC as their own PC sent it). GSPro keeps
+        nothing of theirs here but the shot: no score line names them, and its round file has only this
+        PC's players' strokes, so neither is waited on for it."""
+        return bool(self.gspro.fire_info(self.gspro.fire_of(fires0, impact)).get("remote"))
+
     def _on_range(self) -> bool:
         """GSPro is on the driving range, or in a Skill Test (its practice area, or a custom round picked
         there: a drill like 20 wedges from 90 yards), where the booth stays off: no commentary, nothing

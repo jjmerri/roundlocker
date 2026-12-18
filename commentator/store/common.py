@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS shots (
     excluded INTEGER NOT NULL DEFAULT 0,         -- its round's: 1 = excluded from the stats, 2 = deleted (stats_web)
     shared_ball INTEGER NOT NULL DEFAULT 0,      -- 1 = a team format where GSPro copies balls between
                                                  -- teammates, so the next stroke may not be from this ball
+    online INTEGER NOT NULL DEFAULT 0,           -- 1 = an online player's (another PC's): GSPro's round file
+                                                 -- here has none of their strokes to match it to
     -- Club delivery, in degrees (face impact in mm from centre), only when the monitor reported club
     -- data for the shot (ContainsClubData); NULL otherwise, never a placeholder zero.
     club_path REAL, angle_of_attack REAL, face_to_target REAL, dynamic_loft REAL,

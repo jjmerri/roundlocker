@@ -2742,6 +2742,108 @@ async def test_the_ball_at_rest_is_gspros_round_files_with_no_screen_follow(tmp_
     assert timing["file"] - impact < 0.7
 
 
+async def test_an_online_players_shot_waits_for_its_rest_in_gspros_log_not_its_round_file(tmp_path):
+    # Online play: GSPro's round file here has only this PC's players' strokes, so a friend's shot (an
+    # "Online Generic Shot" in its log) has no stroke there to wait for.
+    from commentator.sources.gspro_log import parse_events
+    path = tmp_path / "currentRound.dat"
+    e, reads = _file_engine(tmp_path, [])
+    impact = time.monotonic()
+    # A local stroke of the same speed, unclaimed, is no stroke of theirs to take.
+    path.write_text(json.dumps([_round_entry(1, 135.4, name="Dan", hole=0)]))
+    await e._refresh_round_file()
+    for ev in parse_events("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
+                           "LaunchExt - Regular Mode\nOnline Generic Shot - updating shot in progress\n"):
+        e.gspro.apply(ev)
+    wait = asyncio.create_task(e._wait_for_file(
+        Hud(shot_number=2, lie="fairway"), "[t]", False,
+        player=None, ball_speed=135.4, impact=impact, unit="yards", fires0=0))
+    await asyncio.sleep(0.3)
+    assert not wait.done()   # (the ball's at rest once every PC has it: GSPro's turn goes on)
+    for ev in parse_events("Turn OFF waiting for players message\n"):
+        e.gspro.apply(ev)
+    after, landed, track, _ = await asyncio.wait_for(wait, 1.0)
+    assert track is None and not landed and after == Hud() and e.gspro.fire_info(1)["rest_at"] >= impact
+
+
+async def test_an_online_players_putt_waits_for_its_rest_in_gspros_log_with_no_round_file_watch(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._round_watch = None
+    impact = time.monotonic()
+    for ev in parse_events("LaunchExt Vars: sp 2.97, el 0, az 0.75, ts 0, sa 0, cy 0, id 1\nLaunchExt - Putting Mode\n"
+                           "Online Generic Shot - updating shot in progress\n"):
+        e.gspro.apply(ev)
+    before = Hud(shot_number=3, lie="green")
+    wait = asyncio.create_task(e._wait_for_file(before, "[t]", True, player=None, ball_speed=2.97,
+                                                impact=impact, unit="yards", fires0=0))
+    await asyncio.sleep(0.3)
+    assert not wait.done()
+    for ev in parse_events("Hole out !!! \nTurn OFF waiting for players message\n"):
+        e.gspro.apply(ev)
+    assert await asyncio.wait_for(wait, 1.0) == (before, False, None, {})
+    assert e.gspro.fire_info(1)["holed"]
+
+
+def test_an_online_players_splash_stays_their_shots_once_a_local_score_line_follows(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    impact = time.monotonic()
+    for ev in parse_events("LaunchExt Vars: sp 87.32, el 26.28, az 0.57, ts 6524.92, sa 3.74, cy 0, id 1\n"
+                           "Online Generic Shot - updating shot in progress\nHit_water\n"
+                           "Turn OFF waiting for players message\n"
+                           "ActivePlayer: 0  currentHole: 1  strokes: 1  Previous Score: 1\n"):
+        e.gspro.apply(ev)
+    assert e._shot_wet(None, since=impact, fire=1)
+    assert not e._shot_wet(None, since=time.monotonic() + 1, fire=1)
+
+
+async def test_a_shot_is_known_for_an_online_players_once_its_marker_follows_its_launch(tmp_path):
+    # The log's shot feed sends a shot off its Vars line; an online player's marker line comes after it.
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._fire_log_followed = lambda: True
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    impact = time.monotonic()
+    log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\nLaunchExt - Regular Mode\n")
+    known = asyncio.create_task(e._remote_known(0, impact))
+    await asyncio.sleep(0.2)
+    log("Online Generic Shot - updating shot in progress\n")
+    assert await asyncio.wait_for(known, 2.0)
+    # A local shot's "Shot Fired" is in before its launch: nothing to wait for.
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
+    started = time.monotonic()
+    assert not await e._remote_known(e.gspro.fires, time.monotonic()) and time.monotonic() - started < 0.1
+
+
+async def test_an_online_players_holed_ball_is_recorded_from_gspros_log_until_the_next_shot(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    got = []
+    e._record_result = lambda shot_id, outcome, tag, putt, rec=None, **kw: got.append((shot_id, outcome, putt))
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    marker = "LaunchExt Vars: sp 2.97, el 0, az 0.75, ts 0, sa 0, cy 0, id 1\nLaunchExt - Putting Mode\n" \
+             "Online Generic Shot - updating shot in progress\n"
+    log(marker)
+    watch = asyncio.create_task(e._remote_holed(7, 1, "[t]", None, True))
+    await asyncio.sleep(0.3)
+    log("Hole out !!! \n")
+    await asyncio.wait_for(watch, 2.0)
+    assert got == [(7, "holed", True)]
+    # A drop logged once the next shot has fired is that shot's, not this one's.
+    log(marker)
+    watch = asyncio.create_task(e._remote_holed(8, 2, "[t]", None, True))
+    log(" * ------- Shot Fired! ------- *\nHole out !!! \n")
+    await asyncio.wait_for(watch, 2.0)
+    assert got == [(7, "holed", True)]
+
+
 async def test_a_round_file_gspro_has_yet_to_write_is_waited_for(tmp_path):
     # No currentRound.dat yet (GSPro writes it first at a round's first stroke): not "gone", waited for.
     path = tmp_path / "currentRound.dat"

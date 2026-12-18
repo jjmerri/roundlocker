@@ -507,6 +507,19 @@ def test_blind_shots_that_dont_line_up_are_left_unnamed(tmp_path):
     assert st.db.execute("SELECT COUNT(*) FROM shots WHERE player IS NOT NULL").fetchone()[0] == 0
 
 
+def test_an_online_players_shots_are_passed_over_when_blind_shots_are_lined_up_with_the_round_file(tmp_path):
+    # Online play: GSPro's round file here has only this PC's strokes. A friend's shot between this PC's
+    # neither breaks their run nor is taken for a stroke of theirs, the same speed or not.
+    st = Store(str(tmp_path / "season.db"))
+    _blind(st, [151.0, 100.4, 100.2, 8.0])   # Dan's drive, a friend's shot, Dan's approach and putt
+    st.db.execute("UPDATE shots SET online = 1 WHERE ball_speed = 100.4")
+    st.db.commit()
+    written, pending = st.apply_round_file(round_file.tracks([DRIVE, APPROACH, PUTT]), now=1005.0, name_of=str)
+    assert (written, pending) == (3, [])
+    assert [tuple(r) for r in st.db.execute("SELECT ball_speed, player FROM shots ORDER BY ts")] == [
+        (151.0, "Dan"), (100.4, None), (100.2, "Dan"), (8.0, "Dan")]
+
+
 def test_blind_shots_with_no_course_read_go_by_their_rounds_gspro_course_folder(tmp_path):
     st = Store(str(tmp_path / "season.db"))
     _blind(st, [151.0, 100.2, 8.0])

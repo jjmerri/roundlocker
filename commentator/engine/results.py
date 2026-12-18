@@ -9,8 +9,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from .common import (
-    FILE_SETTLE_S, FILE_WAIT_MAX_S, FILE_WAIT_POLL_S, PICK_SCREEN_SECONDS, _hole_key, _tile_values, gspro_ui,
-    log,
+    FILE_SETTLE_S, FILE_WAIT_MAX_S, FILE_WAIT_POLL_S, PICK_SCREEN_SECONDS, REST_WAIT_SECONDS, _hole_key,
+    _tile_values, gspro_ui, log,
 )
 from .. import round_file
 from ..hud import Hud
@@ -542,8 +542,8 @@ class ResultsMixin:
 
     async def _wait_for_file(self, before: Hud, tag: str, is_putt: bool, *, player: str | None,
                              ball_speed: float | None, impact: float, unit: str, seq: int | None = None,
-                             since: float | None = None, known: str | None = None, shot_round=...
-                             ) -> tuple[Hud, bool, round_file.Track | None, dict]:
+                             since: float | None = None, known: str | None = None, shot_round=...,
+                             fires0: int | None = None) -> tuple[Hud, bool, round_file.Track | None, dict]:
         """Where the ball stopped, from GSPro's round file: GSPro writes each stroke there (every course
         mode, practice too) in the frame it has the ball at rest. The stroke with this shot's ball speed
         (and player) is waited for until _file_wait_over says it won't come (a ball struck since, the
@@ -554,7 +554,12 @@ class ResultsMixin:
         with the stroke the feed took it from, if any. No stroke: an empty read; the next setup's read of
         the tiles still gives the shot its numbers (_apply_late_tiles). Nor is anything waited for with no
         watch of the file running (the engine's, with GSPro's log followed, or the feed's, from before any swing: one
-        begun after it would take this stroke for an old one), or from a GSPro before 3.59 (no such file)."""
+        begun after it would take this stroke for an old one), or from a GSPro before 3.59 (no such file). Nor
+        an online player's shot (`fires0`, `fires` at impact, finds it in GSPro's log): GSPro's round file
+        has only this PC's players' strokes: its ball's rest in GSPro's log is waited for instead."""
+        if fires0 is not None and self._remote_shot(fires0, impact):
+            return await self._remote_rest(fires0, impact, seq if seq is not None else self._shot_seq, tag,
+                                           before if is_putt else Hud())
         w = self._round_watch
         if w is None and isinstance(getattr(getattr(self.source, "gspro_log", self.source), "files", None),
                                     gspro_files.GsproFiles):
@@ -582,6 +587,8 @@ class ResultsMixin:
             stop = "it has no ball speed to know its stroke by"
         while stop is None:
             changed = self._file_changed   # taken before the look, so a write in between still wakes it
+            if fires0 is not None and self._remote_shot(fires0, impact):   # (before a local stroke's claimed)
+                return await self._remote_rest(fires0, impact, seq0, tag, Hud())
             if (track := self._file_track_of(player, ball_speed, since or impact, claim=seq,
                                              known=known)) is not None:
                 break
@@ -617,6 +624,34 @@ class ResultsMixin:
                  "%s yd to the pin%s", tag, timing["file"] - impact, track.lie_after, track.carry_yards,
                  track.total_yards, track.finish_yards, f", {end}" if end else "")
         return self._file_after(Hud(), track, unit), True, track, timing
+
+    async def _remote_rest(self, fires0: int, impact: float, seq: int, tag: str, after: Hud,
+                           wait: float = REST_WAIT_SECONDS) -> tuple[Hud, bool, None, dict]:
+        """`_wait_for_file` for an online player's shot: GSPro's round file has only this PC's players'
+        strokes, so the wait is for its log to have their ball at rest (every PC done with it: see
+        gspro_log's online_turn_over), by which their hole-out or splash is logged. No resting read."""
+        g, fire = self.gspro, self.gspro.fire_of(fires0, impact)
+        deadline = time.monotonic() + wait
+        while "rest_at" not in g.fire_info(fire) and g.fires <= fire and self._shot_seq <= seq \
+                and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        at = g.fire_info(fire).get("rest_at")
+        log.info("%s an online player's shot (GSPro's round file has only this PC's strokes): %s", tag,
+                 "no ball at rest in its log" if at is None else f"ball at rest in its log {at - impact:.1f}s after impact")
+        return after, False, None, {}
+
+    async def _remote_holed(self, shot_id: int, fire: int, tag: str, rec: ShotRecord, putt: bool,
+                            wait: float = REST_WAIT_SECONDS) -> None:
+        """An online player's ball dropping, from GSPro's log: a "Hole out" on its own fire, before the
+        next shot fires (one after is that shot's). Recorded as holed. Nothing here says it missed, was
+        conceded or drew a penalty: GSPro logs no score line of theirs, nor writes their strokes to its file."""
+        g, deadline = self.gspro, time.monotonic() + wait
+        while not g.fire_info(fire).get("holed"):
+            if g.fires > fire or time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(0.25)
+        if self._record_result(shot_id, "holed", tag, putt=putt, rec=rec) is not False:
+            log.info("%s holed, from GSPro's log (an online player's shot)", tag)
 
     def _file_wait_over(self, seq: int, round_ends: int, r, started: float, then=None,
                         had_file: bool = True) -> str | None:
