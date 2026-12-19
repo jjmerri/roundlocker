@@ -1697,10 +1697,13 @@ class Tray:
         try:
             self._install(self.update[0].version, self.update[1])
         except Exception:
-            if was in ("running", "starting"):
-                self.booth.start()   # the installer never ran: back to recording
-            else:                    # not running from here (another's booth, a crashed or stopped one): as it was
-                self.booth.state = was
+            with _taking_turns(self):
+                if _restarting(self):   # (quit meanwhile: stays stopped)
+                    pass
+                elif was in ("running", "starting"):
+                    self.booth.start()   # the installer never ran: back to recording
+                else:                    # not running from here (another's booth, a crashed or stopped one): as it was
+                    self.booth.state = was
             raise
         self.quit()
 

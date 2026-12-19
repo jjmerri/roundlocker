@@ -283,6 +283,12 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
     assert order == ["stop", "start"]
+    app._stop = SimpleNamespace(is_set=lambda: True)   # (quit as it installed: stays stopped)
+    order.clear()
+    with pytest.raises(OSError):
+        tray.Tray.apply_update(app)
+    assert order == ["stop"]
+    del app._stop
     app.booth.state = "other"   # another's booth: not one of this tray's started beside it
     order.clear()
     with pytest.raises(OSError):

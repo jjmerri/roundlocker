@@ -1259,6 +1259,59 @@ async def test_a_pairing_lost_on_a_recheck_tells_the_tray(proxy, monkeypatch):
         booth.store.db.close()
 
 
+async def test_a_pairing_found_gone_between_asks_tells_the_tray(proxy, monkeypatch):
+    from commentator.engine import paired
+
+    monkeypatch.setattr(paired, "ON_RECHECK_S", 0.05)
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    try:
+        await booth._connect_booth()
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
+        monitor = asyncio.create_task(booth._monitor_booth())
+        await asyncio.sleep(0.01)
+        booth.ai.stopped = True   # (a hole's ask found the pairing gone)
+        booth.ai._silence("Booth pairing changed or removed (not_paired)")
+        await asyncio.wait_for(monitor, 5)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "unavailable" and not booth.commentary_on
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_load_left_as_its_hole_is_asked_for_doesnt_free_the_next_loads(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        gates, admit = [], booth.ai.admit
+
+        async def slow():
+            gate = asyncio.Event()
+            gates.append(gate)
+            await gate.wait()
+            if len(gates) == 2 and gate is gates[1]:
+                await admit()   # (A's answer lost; B's bought)
+        booth.ai.admit = slow
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        while not gates:
+            await asyncio.sleep(0.01)
+        booth._setup_shown()   # (backed out of A as its hole was asked for, then B loaded)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        while len(gates) < 2:
+            await asyncio.sleep(0.01)
+        gates[0].set()
+        for _ in range(20):
+            await asyncio.sleep(0.01)
+        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+        assert booth._mid_hole() and booth.commentary_on   # (B's hole 1 still being bought: held)
+        gates[1].set()
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_round_start_asks_the_cloud_again(proxy):
     booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
     monitor = asyncio.create_task(booth._monitor_booth())

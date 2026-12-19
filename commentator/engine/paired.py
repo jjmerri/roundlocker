@@ -55,7 +55,7 @@ class PairedEngine(Engine):
         self._opened_round: str | None = None
         self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
         self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
-        self._load_asking = False   # (its hole 1 being asked for)
+        self._load_asking: tuple | None = None   # (the load whose hole 1 is being asked for)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
@@ -403,12 +403,13 @@ class PairedEngine(Engine):
         self._load_mark = None
         self.ai.in_play = lambda hole: hole == key and self._load_hole is load
         self.ai.select(*key, people)
-        self._load_asking = True
+        self._load_asking = load
         try:
             await self.ai.admit()
         finally:
-            self._load_asking = False
-            self._take_up_booth()   # (a change held as it was asked: now, unless it's bought)
+            if self._load_asking is load:   # (not another load's, asked for since this one was left)
+                self._load_asking = None
+                self._take_up_booth()   # (a change held as it was asked: now, unless it's bought)
         if self._load_hole is not load:   # (backed out of, or the tee came, as it was asked)
             if self.ai.hole == key and (self.round is None or self.round.ended):
                 self.ai.leave()
@@ -461,9 +462,7 @@ class PairedEngine(Engine):
             except Quiet as exc:
                 if recheck and not isinstance(exc, NoBooth):
                     if self.ai.stopped:   # (the pairing gone: nothing more to say, now or later)
-                        self._booth_state("unavailable", str(exc))
-                        self._booth_wanted = ("unavailable", str(exc))
-                        self._take_up_booth(now=True)
+                        self._pairing_gone(str(exc))
                     return
                 recheck = False
                 reason = refusal_reason("league_suspended") if self.ai.suspended.is_set() else str(exc)
@@ -522,7 +521,7 @@ class PairedEngine(Engine):
 
     def _mid_hole(self) -> bool:
         if (self._load_hole is not None and self.ai.hole == (self._load_hole[0], 1)
-                and (self.ai.ticket or self._load_asking)):   # (bought, or being bought, as it loads)
+                and (self.ai.ticket or self._load_asking is self._load_hole)):   # (bought, or being bought, as it loads)
             return True
         r = self.round
         if r is not None and r.ended:   # (its closer still to be voiced on the last hole's ticket)
@@ -549,6 +548,11 @@ class PairedEngine(Engine):
         if self.cfg.health.enabled:
             self.health.raise_issue("commentary.unavailable", "warn", f"{why}. Recording only.")
 
+    def _pairing_gone(self, why: str) -> None:
+        self._booth_state("unavailable", why)
+        self._booth_wanted = ("unavailable", why)
+        self._take_up_booth(now=True)
+
     async def _monitor_booth(self):
         await self._connect_booth()
         while not self.ai.stopped:
@@ -563,6 +567,8 @@ class PairedEngine(Engine):
                 await self._connect_booth()
             else:
                 await self._connect_booth(recheck=True)
+        if not self.ai.closed and self._booth_taken != "unavailable":   # (found gone by a hole's ask, say)
+            self._pairing_gone(self.ai.quiet or "Booth pairing changed or removed (not_paired)")
 
     async def _watch_mute(self, path: str) -> None:
         while True:
