@@ -942,21 +942,13 @@ class Live:
         u = (record if self.known(record) else None) or self.round or self._practice(session_id, at, course)
         return u, self.slot(u, player)
 
-    def place_line(self, session_id: int | None, at: float, kind: str | None = None) -> str:
-        """A new line on no shot: the round being played, the one just ended (its closer; never the next
-        round's opener, aired over its load), else practice."""
+    def place_line(self, session_id: int | None, at: float) -> str:
+        """A new line on no shot: the round being played, the one just ended (its closer), else practice."""
         if self.round:
             return self.round
-        if self.closing and at - self.closing[1] <= CLOSER_SECONDS and kind != "opener":
+        if self.closing and at - self.closing[1] <= CLOSER_SECONDS:
             return self.closing[0]
         return self._practice(session_id, at, None)
-
-    def set_aside(self) -> None:
-        """What was said since practice's last shot (a load backed out of: its opener) stays practice's,
-        not the next round's."""
-        if self.practice:
-            self._close(self.practice[0], "finished")
-            self.practice = None
 
     def known(self, u: str | None) -> bool:
         return bool(u) and self.db.execute("SELECT 1 FROM round_records WHERE uuid = ?", (u,)).fetchone() is not None
@@ -982,7 +974,8 @@ class Live:
         """A round starting: its record and a slot per player, the shots since `since_id` (its opening
         drives, struck before it started) moved in from practice, and the practice stretch ended.
         A round left in progress by a booth that stopped is continued (its UUID returned) when this one
-        is on the same course with the same players (unless `fresh`); any other is abandoned."""
+        is on the same course with the same players (unless `fresh`: a round loaded from GSPro's setup,
+        new whatever was left); any other is abandoned."""
         names = {n.casefold() for n in players if n and n != "unknown"}
         go_on = None
         if self.known(u):   # this round started again (a join after it was let go): it keeps its record

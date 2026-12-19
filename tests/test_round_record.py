@@ -368,11 +368,6 @@ def test_a_round_played_gets_its_record_as_it_goes(tmp_path):
     s.end_round(u, complete=True)
     assert _record(s, u)[:2] == ("round", "finished")
     assert _said(s) == u                               # the closer
-    from commentator.models import Line
-    s.record_lines("opener", [Line("pbp", "Welcome to Augusta.")])   # the next round's, over its load
-    loaded = s.db.execute("SELECT record_uuid FROM lines ORDER BY id DESC LIMIT 1").fetchone()[0]
-    assert loaded != u and s.begin_round("r2", course="Augusta", players={"Ann": None}) == "r2"
-    assert s.db.execute("SELECT record_uuid FROM lines WHERE kind = 'opener'").fetchone()[0] == "r2"
     late = _rec(s, s.record_gimme(b))                   # a putt conceded after it's recorded
     assert late == _rec(s, b)
     s.db.execute("UPDATE round_records SET state = state")

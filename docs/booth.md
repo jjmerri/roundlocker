@@ -143,8 +143,10 @@ using the booth's `tts.google_voices`. No local provider keys or voice fallbacks
 With `commentary.preround` on, a round started from GSPro's setup screen, with its players read there, buys the opening hole's
 ticket as the course loads, and the opener is written and voiced over the load, before the first
 drive. That hole is charged even if no shot follows: backing out after pressing start still costs
-it. The tee keeps the same round (and ticket), so the hole isn't bought twice, and the first drive's
-pre-shot call gives way to the opener. Any other hole, and an opening hole whose setup players
+it. The round's record begins with the load, so the opener said over it is the round's, and the tee
+joins that round (and ticket), so the hole isn't bought twice; the first drive's pre-shot call gives
+way to the opener. Backing out to the setup screen or course list ends that round as abandoned, with
+its opener (any of it still to play is dropped). Any other hole, and an opening hole whose setup players
 weren't read (or whose ticket wasn't granted at the load), is charged only once GSPro's round file
 or shot log confirms a recorded stroke on it; until then the booth skips pre-shot commentary and
 minimap reads, and that opener airs after the first drive. Between holes, the wrap, the next tee's setup and minimap,

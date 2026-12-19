@@ -163,7 +163,6 @@ class Round:
         self.holes_confirmed = True
         self.schedule = schedule or {}
         self.seq = 1  # which hole of the round is being played
-        self.fresh_start = False   # (paired: hole 1 bought as it loaded) a new record, never a stopped booth's continued
         self.par: dict[int, int] = {}
         self.index: dict[int, int] = {}
         # The course's static card (par, stroke index per hole), read from GSPro's files; authoritative.

@@ -66,7 +66,7 @@ class SessionMixin:
         now = time.time()
         # Its record: its shot's, else the round being played or just ended (a closer), else practice.
         on = self.db.execute("SELECT record_uuid FROM shots WHERE id = ?", (shot_id,)).fetchone() if shot_id else None
-        record = on[0] if on else self.records.place_line(self.session_id, now, kind) if lines else None
+        record = on[0] if on else self.records.place_line(self.session_id, now) if lines else None
         for l in lines:
             aired = getattr(l, "_aired", None) or (None, None)
             cur = self.db.execute(
