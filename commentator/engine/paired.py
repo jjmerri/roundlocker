@@ -207,6 +207,13 @@ class PairedEngine(Engine):
         if current():
             self._air_lines("opener", lines)
 
+    def _setup_shown(self) -> None:
+        if self._load_hole is not None:   # (a load backed out of: its hole 1 isn't another round's)
+            log.info("Back on the setup screen: the hole 1 bought as %s loaded is left", self._load_hole[1])
+            if self.ai.hole == (self._load_hole[0], 1) and (self.round is None or self.round.ended):
+                self.ai.leave()
+            self._load_hole = None
+
     def _check_setup_hole(self) -> None:
         if self.round is None or self.round.ended or self.ai.hole is None:
             raise Quiet("Waiting for the first accepted stroke")
@@ -232,11 +239,15 @@ class PairedEngine(Engine):
 
     def _start_round(self, r):
         loaded, self._load_hole = self._load_hole, None
-        if (loaded and self.ai.hole == (loaded[0], 1) and (r.uuid == loaded[0] or self._same_course(loaded[1], r.course))
+        if (loaded and (r.uuid == loaded[0] or self._same_course(loaded[1], r.course)
+                        and not self._other_course(loaded[1], r.course))
                 and time.monotonic() - loaded[2] <= self.cfg.commentary.preround_ttl_seconds):
-            r.uuid = loaded[0]   # (the load's round set aside at the tee, the same course: its hole 1 isn't bought twice)
+            # The load's round set aside at the tee, the same course: its hole 1 isn't bought twice (nor
+            # once more after an admission whose answer was lost: the cloud knows it by this UUID).
+            r.uuid = loaded[0]
         else:
             loaded = None
+        loaded = loaded if loaded and self.ai.hole == (loaded[0], 1) and self.ai.ticket else None
         self._confirmed = self._last_minimap = None
         if not loaded:
             self.ai.leave()
@@ -277,17 +288,21 @@ class PairedEngine(Engine):
         try:
             await super()._handle_round_end(event)
         finally:
-            if r and r.ended and self.round is r:
+            if r and r.ended and self.round is r and self._holds(r):
                 if self.speech.is_idle():
                     self.ai.leave()
                     self._take_up_booth()
                 else:
                     self._bg(self._finish_voice(r))
 
+    def _holds(self, r: Round) -> bool:
+        """Whether the ticket held is none, or this round's (not hole 1 of the next, bought as it loads)."""
+        return self.ai.hole is None or self.ai.hole[0] == r.uuid
+
     async def _finish_voice(self, r: Round) -> None:
         # The closer's voice is queued. Don't hold up recording the next round while it plays.
         await self._drain_speech()
-        if self.round is r:
+        if self.round is r and self._holds(r):
             self.ai.leave()
             self._take_up_booth()   # (an off waits for the closer: it would cut it off)
 
@@ -305,8 +320,12 @@ class PairedEngine(Engine):
             self._opened_round = p.round.uuid
 
     async def _opening_ready(self, r: Round) -> bool:
-        if not self.commentary_on or (self.round is not None and not self.round.ended) or not (people := self._people(r)):
+        if (not self.commentary_on or (self.round is not None and not self.round.ended)
+                or (self._booth_wanted is not None and self._booth_wanted[0] != "on")   # (an off waiting)
+                or not (people := self._people(r))):
             return False
+        if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
+            await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
         key = (r.uuid, 1)
         self._load_hole = (r.uuid, r.course, time.monotonic())
         self.ai.in_play = lambda hole: hole == key and self._load_hole is not None and self._load_hole[0] == r.uuid
@@ -316,8 +335,6 @@ class PairedEngine(Engine):
             log.info("Hole 1 admitted as %s loads (%d player(s)): the opener airs over the load", r.course, people)
             return True
         log.info("Hole 1 not admitted as %s loads; the opener waits for the first drive", r.course)
-        if self._load_hole and self._load_hole[0] == r.uuid:
-            self._load_hole = None
         return False
 
     async def _connect_booth(self, sleep=None, recheck: bool = False):

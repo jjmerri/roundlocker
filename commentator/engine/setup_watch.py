@@ -259,6 +259,7 @@ class SetupWatchMixin:
                 self._pending_opening, self._opener_prepared_for = None, frozenset()
             if play_course:
                 if not seen_setup:
+                    self._setup_shown()
                     self._fetch_bookings("setup screen", fresh_within=BOOKINGS_FRESH_SECONDS)
                     self._live_preroll()
                 if roster and roster_course and self._setup_course_moved(roster_course, play_course):
@@ -732,6 +733,9 @@ class SetupWatchMixin:
         else:
             log.info("Early opener prepared (%s, last roster) for %s %s, held for the tee: %d line(s)",
                      "league" if is_league else "practice", r.course, sorted(players), len(lines))
+
+    def _setup_shown(self) -> None:
+        """The setup screen is up (again: a load before it was backed out of)."""
 
     async def _opening_ready(self, r: Round) -> bool:
         """Whether the opener for a round built off the setup screen can be written (paired: its hole 1 bought)."""

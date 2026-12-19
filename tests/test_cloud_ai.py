@@ -1416,6 +1416,41 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         booth.store.db.close()
 
 
+async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, monkeypatch):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    hud = Hud(player_text="Ann", shot_number=1, course="Wynn", lie="Tee")
+    try:
+        await booth._connect_booth()
+        proxy.admissions = [httpx.Response(503, json={}), httpx.Response(503, json={})]
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        assert booth._pending_opening is None and len(proxy.tickets) >= 1
+        await booth.handle_round_start(RoundStartEvent(hud=hud))
+        assert booth.round.uuid == proxy.tickets[0]["round_id"]   # (the cloud may have it: asked again by it)
+        await booth.handle_shot(credited(booth, 1, strokes=1))
+        await finish_background(booth)
+        assert {t["round_id"] for t in proxy.tickets} == {booth.round.uuid}
+
+        async def drained(timeout=None):
+            pass
+        monkeypatch.setattr(booth, "_drain_speech", drained)   # (no voice running here)
+        booth.round.ended = True
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        bought = booth._pending_opening.round.uuid
+        await booth._finish_voice(booth.round)   # (the last round's closer done: the new hole 1 stays)
+        assert booth.ai.hole == (bought, 1)
+        booth._setup_shown()   # (backed out of that load)
+        assert booth.ai.hole is None
+        booth._pending_opening = None
+        await booth.handle_round_start(RoundStartEvent(hud=hud))
+        assert booth.round.uuid != bought
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_setup_screen_roster_never_read_waits_for_the_drive(proxy):
     booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
     try:
