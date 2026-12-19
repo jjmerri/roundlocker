@@ -1389,6 +1389,45 @@ async def test_late_opening_admission_and_resuming_the_same_round(proxy, resume_
         booth.store.db.close()
 
 
+@pytest.mark.parametrize("set_aside", [False, True])
+async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_the_load(proxy, set_aside):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        uuid = booth._pending_opening.round.uuid
+        assert proxy.tickets == [{"round_id": uuid, "seq": 1, "players": 1}] and booth._pending_opening.aired
+        openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
+        assert len(openers) == 1 and openers[0].headers["X-RoundLocker-Hole"] == proxy.issued[1]
+        assert "already been played" not in openers[0].content.decode()
+        if set_aside:   # (the tee didn't match the prepared round: a new one, but not a new hole 1)
+            booth._pending_opening = None
+        hud = Hud(player_text="Ann", shot_number=1, course="Wynn", lie="Tee")
+        await booth.handle_round_start(RoundStartEvent(hud=hud))
+        await finish_background(booth)
+        assert booth.round.uuid == uuid and booth._confirmed == (uuid, 1)
+        assert [t["round_id"] for t in proxy.tickets] == [uuid] * len(proxy.tickets)
+        assert len([req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]) == 1
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_setup_screen_roster_never_read_waits_for_the_drive(proxy):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], air=False, guessed=True)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], air=False)
+        assert not proxy.tickets and booth._pending_opening is None
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_the_proxy_client_keeps_idle_connections_for_60s(proxy, monkeypatch):
     built = []
     real = httpx.AsyncClient

@@ -174,7 +174,8 @@ class RoundStartMixin:
         self._pending_prediction.clear()
         self._calls.clear()
 
-    def _opener_io(self, r: Round, first: str | None = None, preround: bool = False) -> tuple[str, str]:
+    def _opener_io(self, r: Round, first: str | None = None, preround: bool = False,
+                   after_drive: bool | None = None) -> tuple[str, str]:
         season = {s.key: self.store.season_rounds(s.key, "league" if r.is_league else "practice") for s in r.sides}
         # The opening hole comes from the round's start hole and the course card's par when we know it
         # (league rounds: Front/Back 9 from the schedule). For a pre-round practice build the start is
@@ -192,7 +193,8 @@ class RoundStartMixin:
         c = self.cfg.commentary
         return opener_prompt(facts=facts, recent_lines=self.state.recent_lines, max_words=c.opener_max_words,
                              max_lines=c.opener_max_lines, league=r.is_league,
-                             course_notes=course_listing_facts(r.course_card), after_drive=not self._opener_at_tee)
+                             course_notes=course_listing_facts(r.course_card),
+                             after_drive=(not self._opener_at_tee and not preround) if after_drive is None else after_drive)
 
     def _canned_opener(self, r: Round, first: str | None = None, preround: bool = False) -> list:
         """The opener from the pack (canned.py), and before the first swing, the send to the first tee."""

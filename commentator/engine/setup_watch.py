@@ -685,6 +685,8 @@ class SetupWatchMixin:
         if guessed:
             r.setup_slots = None   # the last roster read, not this setup's
             r.slot_guess = True
+        if not await self._opening_ready(r):
+            return
         # The first setup slot (top-left) is first on the tee, EXCEPT in alternate shot, where who tees
         # off isn't fixed to one person, so no starter is named there. An unplaceable practice round's
         # opening hole is still unknown until the tee, so _opener_io leaves the hole out too.
@@ -730,6 +732,10 @@ class SetupWatchMixin:
         else:
             log.info("Early opener prepared (%s, last roster) for %s %s, held for the tee: %d line(s)",
                      "league" if is_league else "practice", r.course, sorted(players), len(lines))
+
+    async def _opening_ready(self, r: Round) -> bool:
+        """Whether the opener for a round built off the setup screen can be written (paired: its hole 1 bought)."""
+        return True
 
     def _no_members(self, r: Round | None) -> bool:
         """A practice round with nobody from this season's league roster (a guest playing alone)."""

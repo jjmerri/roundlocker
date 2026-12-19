@@ -1,7 +1,9 @@
-"""Admission follows confirmed play, not a speculative roster on the setup screen."""
+"""Admission follows confirmed play, or a round started from GSPro's setup screen (its load: hole 1 and
+the opener, before the drive); not a roster still being picked on the setup screen."""
 import asyncio
 import os
 import sys
+import time
 from contextlib import suppress
 from contextvars import ContextVar
 
@@ -49,6 +51,7 @@ class PairedEngine(Engine):
         self.ai = ai
         self._confirmed = None
         self._opened_round: str | None = None
+        self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._want_air = cfg.commentary.enabled
         self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
@@ -120,9 +123,7 @@ class PairedEngine(Engine):
         finally:
             self._writing_aside.reset(token)
 
-    def _admit(self, r: Round) -> None:
-        if not self.commentary_on or r.ended or self._confirmed != (r.uuid, r.seq):
-            return
+    def _people(self, r: Round) -> int:
         active = {g for g in r.roster if r.playing(g, r.seq)}
         people = set()
         for side in r.sides:
@@ -133,7 +134,12 @@ class PairedEngine(Engine):
                 people.update(r.roster[g] or g for g in here)
             active -= here
         people.update(r.roster[g] or g for g in active)
-        if people and (self.ai.select(r.uuid, r.seq, len(people)) or self.ai.needs_admission()):
+        return len(people)
+
+    def _admit(self, r: Round) -> None:
+        if not self.commentary_on or r.ended or self._confirmed != (r.uuid, r.seq):
+            return
+        if (people := self._people(r)) and (self.ai.select(r.uuid, r.seq, people) or self.ai.needs_admission()):
             self._bg(self.ai.admit())
 
     def _confirm(self, r: Round) -> None:
@@ -168,30 +174,34 @@ class PairedEngine(Engine):
             self._confirm(r)
         return super()._replay_facts(player, rec)
 
-    def _hole_admitted(self, hole: Hole) -> None:
+    def _hole_admitted(self, hole: Hole, before_drive: bool = False) -> None:
         r = self.round
         if (not r or r.ended or r.closing or hole != (r.uuid, 1) or self._opened_round == r.uuid
                 or not self.cfg.commentary.opener or not self.commentary_on or self.ai.suppressed("opener")):
             return
         self._opened_round = r.uuid
-        self._bg(self._open_after_drive(r))
+        self._bg(self._open_after_drive(r, before_drive))
 
-    async def _open_after_drive(self, r: Round) -> None:
+    async def _open_after_drive(self, r: Round, before_drive: bool = False) -> None:
         # A restarted booth can resume the same UUID on the opening hole.
         if self.store.db.execute("SELECT 1 FROM lines WHERE record_uuid = ? AND kind = 'opener' LIMIT 1",
                                  (r.uuid,)).fetchone():
             return
 
+        struck = self._shot_seq
+
         def current() -> bool:
-            return self.commentary_on and self.round is r and not r.ended and not r.closing and self.ai.hole == (r.uuid, 1)
+            # (written for before the drive: not once it's been hit)
+            return (self.commentary_on and self.round is r and not r.ended and not r.closing
+                    and self.ai.hole == (r.uuid, 1) and not (before_drive and self._shot_seq != struck))
 
         if self.packs.on("opener"):
-            lines = self._canned_opener(r)
+            lines = self._canned_opener(r, preround=before_drive)
         else:
             await self._history_ready(list(r.roster))
             if not current():
                 return
-            user, facts = self._opener_io(r)
+            user, facts = self._opener_io(r, after_drive=not before_drive)
             lines = await self._compose("opener", self.opener_llm, user, facts, [], mode="round",
                                         max_words=self.cfg.commentary.opener_max_words)
         if current():
@@ -221,12 +231,27 @@ class PairedEngine(Engine):
             return {}, ""
 
     def _start_round(self, r):
+        loaded, self._load_hole = self._load_hole, None
+        if (loaded and self.ai.hole == (loaded[0], 1) and (r.uuid == loaded[0] or self._same_course(loaded[1], r.course))
+                and time.monotonic() - loaded[2] <= self.cfg.commentary.preround_ttl_seconds):
+            r.uuid = loaded[0]   # (the load's round set aside at the tee, the same course: its hole 1 isn't bought twice)
+        else:
+            loaded = None
         self._confirmed = self._last_minimap = None
-        self.ai.leave()
+        if not loaded:
+            self.ai.leave()
         self._take_up_booth()
         self._recheck.set()   # (the cloud asked again: a plan bought, or a bay switched, since)
         super()._start_round(r)  # begin_round has now resolved the UUID, including a resumed round
         self.ai.in_play = lambda hole: not r.ended and not r.closing and hole == self._confirmed == (r.uuid, r.seq)
+        if loaded and r.uuid == loaded[0] and r.seq == 1 and not r.ended:
+            # Hole 1 was bought as the round loaded: it's in play from the tee, no drive needed.
+            self._confirmed = (r.uuid, 1)
+            self._skip_opening_preshot = self.cfg.commentary.opener   # (the opener has the first tee)
+            self._admit(r)   # (more players at the tee than the setup screen read)
+            self._hole_admitted((r.uuid, 1), before_drive=True)   # (an opener the load didn't air)
+        elif loaded:
+            self.ai.leave()
         adopted = (self._opening_fire or self._quick_fires) and any(self._played_here(r, rec) for _, rec, _, _ in self._fire_rows.values())
         if adopted and not self._practice and not self._on_range():
             self._confirm(r)
@@ -266,9 +291,34 @@ class PairedEngine(Engine):
             self.ai.leave()
             self._take_up_booth()   # (an off waits for the closer: it would cut it off)
 
-    async def _prepare_speculative_round(self, *args, **kwargs) -> None:
-        # The opener needs a ticket; a setup can still be abandoned.
-        return
+    async def _prepare_speculative_round(self, course: str, names: list[str], air: bool = True,
+                                         gen: int | None = None, slot_names: list[str] | None = None,
+                                         guessed: bool = False) -> None:
+        # The opener needs a ticket: only over the load of a round started with the setup's own players
+        # (hole 1 is bought then, played or not). One still being picked, or a guessed roster, waits.
+        if (not air or guessed or not self.commentary_on or not self.cfg.commentary.opener
+                or (self.round is not None and not self.round.ended)):
+            return
+        await super()._prepare_speculative_round(course, names, air=True, gen=gen, slot_names=slot_names)
+        p = self._pending_opening
+        if p is not None and p.aired and self._load_hole and p.round.uuid == self._load_hole[0]:
+            self._opened_round = p.round.uuid
+
+    async def _opening_ready(self, r: Round) -> bool:
+        if not self.commentary_on or (self.round is not None and not self.round.ended) or not (people := self._people(r)):
+            return False
+        key = (r.uuid, 1)
+        self._load_hole = (r.uuid, r.course, time.monotonic())
+        self.ai.in_play = lambda hole: hole == key and self._load_hole is not None and self._load_hole[0] == r.uuid
+        self.ai.select(*key, people)
+        await self.ai.admit()
+        if self.ai.hole == key and self.ai.ticket and not self.ai.suppressed("opener"):
+            log.info("Hole 1 admitted as %s loads (%d player(s)): the opener airs over the load", r.course, people)
+            return True
+        log.info("Hole 1 not admitted as %s loads; the opener waits for the first drive", r.course)
+        if self._load_hole and self._load_hole[0] == r.uuid:
+            self._load_hole = None
+        return False
 
     async def _connect_booth(self, sleep=None, recheck: bool = False):
         """Until the cloud says this bay has commentary: asked again every NO_BOOTH_S while it has
