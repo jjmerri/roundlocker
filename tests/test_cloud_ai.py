@@ -1413,6 +1413,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         monkeypatch.setattr(booth, "_take_up_settings", changed)
         monkeypatch.setattr(booth, "_pick_round", picked)
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
         uuid = booth._pending_opening.round.uuid
         assert proxy.tickets == [{"round_id": uuid, "seq": 1, "players": 1}] and booth._pending_opening.aired
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
@@ -1429,6 +1430,8 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         assert booth.round.uuid == uuid and booth._confirmed == (uuid, 1)
         assert booth.store.db.execute("SELECT COUNT(*) FROM lines WHERE record_uuid = ? AND kind = 'opener'",
                                       (uuid,)).fetchone()[0] >= 1
+        assert booth.store.db.execute("SELECT course FROM round_records WHERE uuid = ?",
+                                      (uuid,)).fetchone()[0] == (tee_course or "Wynn")   # (the tee's, when read)
         assert [t["round_id"] for t in proxy.tickets] == [uuid] * len(proxy.tickets)
         assert len([req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]) == 1
     finally:
@@ -1444,6 +1447,7 @@ async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struc
     try:
         await booth._connect_booth()
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
         booth._pending_opening = booth._opened_round = None   # (the load's opener never came)
         booth.store.db.execute("DELETE FROM lines")
 
@@ -1468,6 +1472,7 @@ async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_ope
     try:
         await booth._connect_booth()
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
         loaded = booth._pending_opening.round.uuid
         r = booth._build_round(["Ann"], "Wynn", {}, False)   # (as _join_round builds it)
         booth._start_round(r)
@@ -1487,6 +1492,7 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         await booth._connect_booth()
         proxy.admissions = [httpx.Response(503, json={}), httpx.Response(503, json={})]
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
         assert booth._pending_opening is None and len(proxy.tickets) >= 1
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         assert booth.round.uuid == proxy.tickets[0]["round_id"]   # (the cloud may have it: asked again by it)
@@ -1500,6 +1506,7 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         booth.round.ended = True
         booth.store.end_round(booth.round.uuid)
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
         bought = booth._pending_opening.round.uuid
         monkeypatch.setattr(booth.speech, "is_idle", lambda: True)
         assert booth._in_round() and not super(type(booth), booth)._in_round()   # (loading, hole 1 bought: no restart now)
@@ -1527,6 +1534,7 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
             booth.round.ended = False
         monkeypatch.setattr(booth, "_drain_speech", teed)
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
         assert booth._pending_opening is None and booth.ai.hole == held and len(proxy.tickets) == n
     finally:
         await booth.ai.close()
@@ -1549,9 +1557,21 @@ async def test_a_load_backed_out_of_while_its_opener_is_written_airs_none_of_it(
         monkeypatch.setattr(booth, "_compose", written)
         monkeypatch.setattr(booth, "_air_lines", lambda kind, lines: aired.append(kind))
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
         assert proxy.tickets and not aired and booth._pending_opening is None and booth.ai.hole is None
         assert booth.store.db.execute("SELECT state FROM round_records WHERE uuid = ?",
                                       (proxy.tickets[0]["round_id"],)).fetchone()[0] == "abandoned"
+        monkeypatch.setattr(booth, "_compose", compose)
+        leagues = booth._leagues_ready
+
+        async def backed_out():   # (back on the setup screen before the hole was bought)
+            await leagues()
+            booth._setup_shown()
+        monkeypatch.setattr(booth, "_leagues_ready", backed_out)
+        n = len(proxy.tickets)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert len(proxy.tickets) == n and not aired and booth._load_hole is None
     finally:
         await booth.ai.close()
         booth.store.db.close()

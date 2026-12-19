@@ -54,6 +54,7 @@ class PairedEngine(Engine):
         self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
         self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
+        self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
         self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
         self._booth: str | None = None   # what the cloud last said of commentary (cloud_booth.COMMENTARY_STATES)
@@ -209,6 +210,7 @@ class PairedEngine(Engine):
             self._air_lines("opener", lines)
 
     def _setup_shown(self) -> None:
+        self._opener_gen += 1   # (a load backed out of: what's still being bought and written for it stops)
         if self._load_hole is not None:
             self._end_load("back on the setup screen")
 
@@ -258,15 +260,17 @@ class PairedEngine(Engine):
             return {}, ""
 
     def _start_round(self, r):
-        loaded = self._load_hole
+        loaded, joined = self._load_hole, None
         if loaded and time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds:
             self._end_load("no tee for it", expired=True)
             loaded = None
         elif loaded:
             # The tee joins the round its load began: its record, its hole 1 and its opener.
-            r.uuid, self._load_hole, self._load_mark = loaded[0], None, None
+            joined, self._load_hole, self._load_mark = loaded[0], None, None
+            r.uuid = joined
             p = self._pending_opening
-            if p is not None and p.round is not r:   # (a join: the load's opener can't start another round as this one)
+            if p is None or p.round is not r:   # (a join: the load's opener, written or still being, isn't aired now)
+                self._opener_gen += 1
                 self._pending_opening, self._opener_prepared_for = None, frozenset()
         loaded = loaded if loaded and self.ai.hole == (loaded[0], 1) and self.ai.ticket else None
         self._confirmed = self._last_minimap = None
@@ -275,6 +279,10 @@ class PairedEngine(Engine):
         self._take_up_booth()
         self._recheck.set()   # (the cloud asked again: a plan bought, or a bay switched, since)
         super()._start_round(r)  # begin_round has now resolved the UUID, including a resumed round
+        if joined and r.uuid == joined and r.course:   # (the tee's course, should it differ from the load's read)
+            self.store.db.execute("UPDATE round_records SET course = ? WHERE uuid = ?",
+                                  (self.store.course_name(r.course), r.uuid))
+            self.store.db.commit()
         self.ai.in_play = lambda hole: not r.ended and not r.closing and hole == self._confirmed == (r.uuid, r.seq)
         if loaded and r.uuid == loaded[0] and r.seq == 1 and not r.ended:
             # Hole 1 was bought as the round loaded: it's in play from the tee, no drive needed.
@@ -335,32 +343,53 @@ class PairedEngine(Engine):
         # (hole 1 is bought then, played or not). One still being picked, or a guessed roster, waits.
         if not air or guessed or (self.round is not None and not self.round.ended):
             return
-        before = self._opener_gen
-        self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
-        if gen == before:
-            gen = self._opener_gen
-        if not self.commentary_on or not self.cfg.commentary.opener:
-            return
-        await super()._prepare_speculative_round(course, names, air=True, gen=gen, slot_names=slot_names)
-        p = self._pending_opening
-        if p is not None and p.aired and self._load_hole and p.round.uuid == self._load_hole[0]:
-            self._opened_round = p.round.uuid
+        # (apart from the setup watch: a back-out while it's bought and written is seen, and stops it)
+        self._bg(self._prepare_load(course, names, gen, slot_names))
+
+    async def _prepare_load(self, course: str, names: list[str], gen: int | None,
+                            slot_names: list[str] | None) -> None:
+        try:
+            before = self._opener_gen
+            self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
+            if gen == before:
+                gen = self._opener_gen
+            if not self.commentary_on or not self.cfg.commentary.opener:
+                return
+            self._load_gen.set(gen)
+            await super()._prepare_speculative_round(course, names, air=True, gen=gen, slot_names=slot_names)
+            p = self._pending_opening
+            if p is not None and p.aired and self._load_hole and p.round.uuid == self._load_hole[0]:
+                self._opened_round = p.round.uuid
+        except Exception:
+            log.exception("Preparing the early opener failed")
 
     async def _opening_ready(self, r: Round) -> bool:
-        if (not self.commentary_on or (self.round is not None and not self.round.ended)
+        gen = self._load_gen.get()
+        if (gen is not None and gen != self._opener_gen   # (backed out of already)
+                or not self.commentary_on or (self.round is not None and not self.round.ended)
                 or (self._booth_wanted is not None and self._booth_wanted[0] != "on")   # (an off waiting)
                 or not (people := self._people(r))):
             return False
         if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
             await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
-            if self.round is not None and not self.round.ended or not self.commentary_on:
-                return False   # (the tee came while it played)
+            if (self.round is not None and not self.round.ended or not self.commentary_on
+                    or gen is not None and gen != self._opener_gen):
+                return False   # (the tee came while it played, or the load was backed out of)
         key = (r.uuid, 1)
-        self._load_hole, self._load_mark = (r.uuid, r.course, time.monotonic()), None
-        self.ai.in_play = lambda hole: hole == key and self._load_hole is not None and self._load_hole[0] == r.uuid
+        load = self._load_hole = (r.uuid, r.course, time.monotonic())
+        self._load_mark = None
+        self.ai.in_play = lambda hole: hole == key and self._load_hole is load
         self.ai.select(*key, people)
         await self.ai.admit()
+        if self._load_hole is not load:   # (backed out of, or the tee came, as it was asked)
+            if self.ai.hole == key and (self.round is None or self.round.ended):
+                self.ai.leave()
+            return False
         if self.ai.hole == key and self.ai.ticket and not self.ai.suppressed("opener"):
+            if self.store.roll_session_if_idle():
+                log.info("Booth idle for hours: the round loading on %s starts a new session (%s)",
+                         r.course, self.store.session_id)
+                self.state.shots.clear()
             # The round's record begins with its load: what's said over it is the round's, as it's said.
             self.store.begin_round(r.uuid, course=r.course, players=dict(r.roster), seats=r.slot_names, fresh=True)
             self._load_mark = self.speech.exchange_mark() if self.speech is not None else None
