@@ -179,16 +179,19 @@ SIGNED_OUT_UNCONFIRMED = ("Signed out. RoundLocker Cloud couldn't be told, so re
 UNPAIR_WAIT_S = 15   # signing out: how long the booth just stopped has to let go of the pairing
 
 
-def unpair_offer(e) -> str:
+def unpair_offer(e, cut_off: bool = False) -> str:
     """Signing out didn't go through, but would with "Sign out anyway" (cloud.NotUnpaired, forceable):
-    what to say."""
+    what to say. `cut_off`: RoundLocker Cloud no longer accepts this PC (nothing it records is sent)."""
     from . import cloud
 
     if isinstance(e, cloud.Unusable) or isinstance(e, cloud.Unsent) and e.unreadable:
         return ("RoundLocker can't check whether all of this PC's rounds reached your RoundLocker account.\n\n"
-                "If you sign out anyway, any that didn't never will.")
+                "If you sign out anyway, RoundLocker stops trying to send any that didn't.")
     if isinstance(e, cloud.Unsent):
-        rounds = "\n".join(f"  {what}" for _, what in e.rounds[:5]) + ("\n  ..." if len(e.rounds) > 5 else "")
+        n = len(e.rounds)
+        if cut_off:
+            return (f"RoundLocker Cloud no longer accepts this PC, so {n} round(s) recorded on it can't be sent to "
+                    "your RoundLocker account. If you sign out, they stay on this PC only.")
         if e.given_up:
             send = (f"RoundLocker Cloud turned down {len(e.given_up)} of them, so RoundLocker stopped sending "
                     f"those. Choose \"{SEND_AGAIN}\" to have RoundLocker try them again, then sign out once "
@@ -196,8 +199,8 @@ def unpair_offer(e) -> str:
         else:
             send = ("To send them, choose Cancel and leave RoundLocker running, connected to the internet, for a "
                     "few minutes. Then sign out again.")
-        return (f"{len(e.rounds)} round(s) from this PC haven't reached your RoundLocker account yet:\n{rounds}\n\n"
-                f"If you sign out now, they never will. {send}")
+        return (f"RoundLocker hasn't confirmed that {n} round(s) from this PC reached your RoundLocker account. "
+                f"If you sign out now, it stops trying to send them.\n\n{send}")
     why = ("RoundLocker Cloud no longer accepts this PC" if isinstance(e, cloud.Rejected)
            else "RoundLocker couldn't reach RoundLocker Cloud to sign this PC out")
     return (f"{why}.\n\nIf you sign out anyway, this PC signs out here; then remove it from your sims on the "
@@ -295,6 +298,9 @@ def sign_in(ui, config: Path, pair=None) -> dict | None:
     once it's approved, else None: cancelled, or said why not."""
     from . import cloud
 
+    if not ui.ok:   # (the code's shown in its window only: never in a notification, which is logged)
+        ui.error("Not signed in: RoundLocker couldn't open its sign-in window. Restart RoundLocker and try again.")
+        return None
     cancel = threading.Event()
     closers: list = []
     committed, lock = [], threading.Lock()
@@ -1808,7 +1814,7 @@ class Tray:
         a round in progress (or the booth not yet saying whether one is), the live stream on, or a booth
         this tray didn't start (whose rounds can't be seen). GSPro open between rounds is fine."""
         booth = self.booth
-        outside = booth.state == "other" or self.outside_booth()
+        outside = self.outside_booth()   # (also when it was there as this tray started: it may be closed since)
         if outside:
             return "RoundLocker's booth is running in another window (close that window)"
         if outside is None:
@@ -1825,7 +1831,7 @@ class Tray:
             if now:
                 return "a round is in progress"
             if now is None:
-                return "the booth is still starting"
+                return "RoundLocker can't tell yet whether a round is in progress"
         return None
 
     def obs_live(self) -> bool | None:
@@ -1938,8 +1944,11 @@ class Tray:
                     if force or not e.forceable:
                         self.info(unpair_refusal(e))
                         return False
-                    again = isinstance(e, cloud.Unsent) and bool(e.given_up)
-                    pick = self.ui.choose(unpair_offer(e), [SEND_AGAIN] * again + ["Sign out anyway", "Cancel"])
+                    now = cloud.inspect()
+                    cut_off = (now or self.cloud).problem is not None
+                    again = isinstance(e, cloud.Unsent) and bool(e.given_up) and not cut_off
+                    pick = self.ui.choose(unpair_offer(e, cut_off),
+                                          [SEND_AGAIN] * again + ["Sign out anyway", "Cancel"])
                     if again and pick == 0:
                         from . import cloud_rounds
 

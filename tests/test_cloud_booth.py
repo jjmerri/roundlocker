@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 import os
 import sys
@@ -1212,13 +1213,14 @@ def _switching_tray(state="running", round_now=False, outside=False, live=False,
     ({"state": "crashed", "round_now": None}, None),
     ({"round_now": True}, "a round is in progress"),
     ({"state": "starting", "round_now": True}, "a round is in progress"),
-    ({"round_now": None}, "the booth is still starting"),
+    ({"round_now": None}, "RoundLocker can't tell yet whether a round is in progress"),
     ({"live": True}, "the live stream is on"),
     ({"state": "stopped", "live": True}, "the live stream is on"),
     ({"obs": True}, "the live stream is on"),             # (OBS streaming before live.json says so)
     ({"obs": None}, "OBS is open and didn't say whether it's streaming"),
     ({"outside": True}, "RoundLocker's booth is running in another window"),
-    ({"state": "other"}, "RoundLocker's booth is running in another window"),
+    ({"state": "other", "outside": True}, "RoundLocker's booth is running in another window"),
+    ({"state": "other"}, None),                            # (there as the tray started, closed since)
     ({"outside": None}, "RoundLocker can't check whether its booth is running in another window"),
 ])
 def test_roundlocker_restarts_itself_only_between_rounds_off_air_and_with_no_other_booth(kw, why):
@@ -1332,7 +1334,7 @@ def test_signing_out_with_rounds_not_sent_offers_sign_out_anyway_and_cancel_star
         assert t._unpair() is False
         assert events == ["stop", "start"] and cloud.marker().exists() and not api.revoked
         text, choices = t.ui.offered[0]
-        assert choices == ["Sign out anyway", "Cancel"] and "1 round(s)" in text and "they never will" in text
+        assert choices == ["Sign out anyway", "Cancel"] and "1 round(s)" in text and "stops trying" in text
         assert t._unpair() is True                        # (Sign out anyway)
     assert events == ["stop", "start", "stop"] and not cloud.marker().exists() and api.revoked
     assert u in cloud_rounds.outstanding(str(t.cloud.db))[0]   # (left on this PC)
@@ -1688,3 +1690,29 @@ def test_signing_out_with_rounds_the_site_turned_down_offers_to_send_them_again(
     assert choices == ["Try sending them again", "Sign out anyway", "Cancel"] and "turned down 1 of them" in text
     assert cloud_rounds.given_up(str(t.cloud.db)) == set() and events == ["stop", "start"]
     assert cloud.marker().exists() and not api.revoked and "try sending them again" in t.ui.said[-1]
+
+
+def test_signing_out_of_a_pc_the_site_no_longer_accepts_doesnt_offer_to_send_its_rounds(tmp_path, api, monkeypatch):
+    from commentator import cloud_rounds
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[1])
+    u = _unsent_round(t.cloud)
+    db = cloud_rounds.connect(str(t.cloud.db))
+    db.execute("INSERT OR REPLACE INTO cloud_uploads (uuid, revision, refusals, refused_by) VALUES (?, 0, ?, ?)",
+               (u, cloud_rounds.MAX_REFUSALS, cloud_rounds._version()))
+    db.close()
+    monkeypatch.setattr(cloud, "inspect", lambda: dataclasses.replace(t.cloud, problem=cloud.REPAIR))
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    text, choices = t.ui.offered[0]
+    assert choices == ["Sign out anyway", "Cancel"] and "no longer accepts this PC" in text and "stay on this PC" in text
+
+
+def test_signing_in_without_its_window_shows_no_code_anywhere(tmp_path):
+    from commentator import tray
+
+    ui = _Ui()
+    ui.ok = False
+    assert tray.sign_in(ui, tmp_path / "config.yaml", pair=lambda **kw: pytest.fail("no window to show it in")) is None
+    assert "couldn't open its sign-in window" in ui.said[0]
