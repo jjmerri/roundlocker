@@ -753,6 +753,7 @@ def test_a_pairing_whose_profile_is_damaged_since_can_be_unpaired_with_force(api
     st = cloud.store()
     with cloud.running(prof, "tray"):
         (prof.home / "config.yaml").unlink()   # (since the tray started)
+        cloud.marker().write_bytes(cloud.marker().read_bytes() + b"\n")   # (rewritten meanwhile: a refresh)
         with pytest.raises(cloud.Unusable) as e:
             cloud.unpair(prof, st, False, held=("tray",))
         assert e.value.forceable and "config.yaml" in e.value.why and cloud.marker().exists()

@@ -1930,7 +1930,10 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
                 raise Running("Not unpaired: RoundLocker is running with this pairing; stop RoundLocker first.",
                               "a booth is still running with this pairing") from None
             now = inspect()
-            if now is None or (now.seen != prof.seen if now.damage else now.bound != prof.bound):
+            # (a damaged profile whose marker still opens is told by its home; a refresh rewrites the marker)
+            if now is None or (now.bound != prof.bound if not now.damage
+                               else now.home != home_for(prof.bound) if now.home and prof.bound
+                               else now.seen != prof.seen):
                 raise Changed("Not unpaired: this PC's pairing changed meanwhile; run it again.",
                               "this PC's pairing changed meanwhile (it was signed out or in again elsewhere)")
             if now.damage and not force:   # (the same pairing, its profile damaged since)

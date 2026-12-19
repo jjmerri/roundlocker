@@ -195,7 +195,8 @@ def unpair_offer(e, cut_off: bool = False) -> str:
                     "they've gone.")
         else:
             send = ("To send them, choose Cancel and leave RoundLocker running, connected to the internet, for a "
-                    "few minutes. Then sign out again.")
+                    "few minutes. Then sign out again. If they still haven't gone, RoundLocker Cloud may need a newer "
+                    "RoundLocker: Check for updates, in the tray menu.")
         return (f"RoundLocker hasn't confirmed that {n} round(s) from this PC reached your RoundLocker account. "
                 f"If you sign out now, it stops trying to send them.\n\n{send}")
     if isinstance(e, cloud.NeedsUpdate):
@@ -1824,7 +1825,8 @@ class Tray:
             return "the live stream is on"
         if obs is None:
             return "OBS is open and didn't say whether it's streaming"
-        if not self.surely_off_air():
+        # (live.json left by an earlier booth, one stopped mid-stream say: OBS itself is asked then)
+        if not self.surely_off_air() and not (self.live_status_left() and self.obs_live(always=True) is False):
             return "the live stream is on"
         if booth.state in ("starting", "running"):
             now = self.round_in_progress(since=booth.launched)
@@ -1834,10 +1836,20 @@ class Tray:
                 return "RoundLocker can't tell yet whether a round is in progress"
         return None
 
-    def obs_live(self) -> bool | None:
+    def live_status_left(self) -> bool:
+        """live.json isn't this tray's running booth's: none is running, or it's older than the booth."""
+        booth = self.booth
+        if booth.state not in ("starting", "running"):
+            return True
+        try:
+            return (Path(self.cfg.log_dir) / "live.json").stat().st_mtime < booth.launched
+        except OSError:
+            return False
+
+    def obs_live(self, always: bool = False) -> bool | None:
         """Whether OBS is streaming (its output's on), before live.json says so; None: OBS is open but
-        didn't answer. False without the live stream set up, or OBS closed."""
-        if not self.cfg.live.enabled:
+        didn't answer. False without the live stream set up (unless `always`), or OBS closed."""
+        if not (always or self.cfg.live.enabled):
             return False
         from . import live_stream
 

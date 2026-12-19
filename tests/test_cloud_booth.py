@@ -1197,11 +1197,13 @@ def test_a_second_sign_in_while_one_is_waiting_is_turned_away(tmp_path, api, mon
     assert "already signing in, in another window" in ui.said[0] and not cloud.marker().exists()
 
 
-def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False):
+def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False, left=False,
+                    obs_asked=None):
     from commentator import tray
 
-    t = types.SimpleNamespace(booth=types.SimpleNamespace(state=state, launched=5.0),
-                              outside_booth=lambda: outside, surely_off_air=lambda: not live, obs_live=lambda: obs)
+    t = types.SimpleNamespace(booth=types.SimpleNamespace(state=state, launched=5.0), outside_booth=lambda: outside,
+                              surely_off_air=lambda: not live, live_status_left=lambda: left,
+                              obs_live=lambda always=False: obs_asked if always else obs)
     t.round_in_progress = lambda since=None: round_now if since == 5.0 else pytest.fail("not since the booth started")
     t.restart_blocker = lambda: tray.Tray.restart_blocker(t)
     return t
@@ -1216,6 +1218,9 @@ def _switching_tray(state="running", round_now=False, outside=False, live=False,
     ({"round_now": None}, "RoundLocker can't tell yet whether a round is in progress"),
     ({"live": True}, "the live stream is on"),
     ({"state": "stopped", "live": True}, "the live stream is on"),
+    ({"live": True, "left": True, "obs_asked": False}, None),   # (left by an earlier booth; OBS closed or off air)
+    ({"live": True, "left": True, "obs_asked": True}, "the live stream is on"),
+    ({"live": True, "left": True, "obs_asked": None}, "the live stream is on"),
     ({"obs": True}, "the live stream is on"),             # (OBS streaming before live.json says so)
     ({"obs": None}, "OBS is open and didn't say whether it's streaming"),
     ({"outside": True}, "RoundLocker's booth is running in another window"),
@@ -1228,6 +1233,22 @@ def test_roundlocker_restarts_itself_only_between_rounds_off_air_and_with_no_oth
 
     got = tray.Tray.restart_blocker(_switching_tray(**kw))
     assert got == why if why is None else got.startswith(why)
+
+
+def test_live_status_left_by_an_earlier_booth_is_told_from_the_running_booths(tmp_path):
+    import os
+
+    from commentator import tray
+
+    (tmp_path / "live.json").write_text('{"live": true}', encoding="utf-8")
+    os.utime(tmp_path / "live.json", (100.0, 100.0))
+    t = types.SimpleNamespace(cfg=types.SimpleNamespace(log_dir=str(tmp_path)),
+                              booth=types.SimpleNamespace(state="stopped", launched=50.0))
+    assert tray.Tray.live_status_left(t)
+    t.booth.state = "running"
+    assert not tray.Tray.live_status_left(t)
+    t.booth.launched = 200.0
+    assert tray.Tray.live_status_left(t)
 
 
 def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path, monkeypatch):
