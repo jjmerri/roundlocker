@@ -116,6 +116,7 @@ SCRUBBED = ("OPENAI_", "OPENROUTER_", "ANTHROPIC_", "CLAUDE_", "GOOGLE_", "GEMIN
 # exactly as before. PREVIEW_ENV=1 turns it on for one process and what it starts (development,
 # against a test API); a PC paired that way is paired only while it's set.
 ENABLED = False
+DEFAULT_API = "https://app.roundlocker.com"   # where the tray pairs (ROUNDLOCKER_CLOUD_API overrides it: a test API)
 PREVIEW_ENV = "ROUNDLOCKER_CLOUD_PREVIEW"   # (or the old SHOTCAST_CLOUD_PREVIEW: appdir.env)
 startup: Profile | None = None       # the pairing RoundLocker started in (set once by __main__): None, self-hosted
 
@@ -160,9 +161,51 @@ class TooOld(CloudError):
         super().__init__(f"RoundLocker Cloud needs RoundLocker {self.minimum} or later: update RoundLocker")
 
 
+class AlreadyPaired(CloudError):
+    pass
+
+
+class TurnedDown(CloudError):
+    """The owner turned the pairing down on the site."""
+
+
+class Expired(CloudError):
+    """The pairing's code ran out before it was approved."""
+
+
+class Cancelled(CloudError):
+    """The pairing was stopped on this PC (the tray's Cancel)."""
+
+
+class NotUnpaired(CloudError):
+    """An unpair without `force` that didn't go ahead: nothing was changed. `force` would forget the
+    pairing here anyway when `forceable` (rounds not sent yet, the site unreachable or refusing). `why`:
+    the reason alone, without the command line's advice."""
+
+    forceable = True
+
+    def __init__(self, message: str, why: str) -> None:
+        self.why = why
+        super().__init__(message)
+
+
+class Running(NotUnpaired):
+    forceable = False
+
+
+class Unsent(NotUnpaired):
+    def __init__(self, message: str, rounds: list[tuple[str, str]]) -> None:
+        self.rounds = rounds
+        super().__init__(message, f"{len(rounds)} round(s) aren't on RoundLocker Cloud yet")
+
+
 def enabled() -> bool:
     """Whether RoundLocker Cloud is switched on in this app (ENABLED, or PREVIEW_ENV=1)."""
     return ENABLED or appdir.env("CLOUD_PREVIEW") == "1"
+
+
+def default_api() -> str:
+    return appdir.env("CLOUD_API") or DEFAULT_API
 
 
 # ---- where things are -----------------------------------------------------------------------
@@ -1445,27 +1488,31 @@ def _too_old(r: Any) -> None:
 
 def pair(store: TokenStore, api: str, name: str | None = None, http: Any = None,
          clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
-         say: Callable[[str], None] = print, prepare: Callable[[dict], Any] | None = None) -> dict:
+         say: Callable[[str], None] = print, prepare: Callable[[dict], Any] | None = None,
+         shown: Callable[[dict], None] | None = None) -> dict:
     """Pair this PC: show a code for the owner to enter on the site, and wait for them to approve it.
-    `prepare(rec)` runs once it's approved, before the pairing is stored (the CLI makes the profile
-    then, so the marker is never there without it). Returns the stored pairing (without its tokens)."""
+    `prepare(rec)` runs once it's approved, before the pairing is stored (`sign_in` makes the profile
+    then, so the marker is never there without it). `shown` gets the code, the link and this PC's
+    fingerprint as they're shown; `sleep` may raise Cancelled to stop waiting. Returns the stored
+    pairing (without its tokens)."""
     from .locks import file_lock
 
     api = moved(check_api(api))   # (a new pairing is made with the site's new address)
     try:   # one pairing of this PC at a time, from its code to its pass being stored: a second one
         # approved for the same sim would revoke the first's device and then not be kept itself
         with file_lock(store.path.with_name("pairing.lock"), 0, "another pairing holds"):
-            return _pair(store, api, name, http, clock, sleep, say, prepare)
+            return _pair(store, api, name, http, clock, sleep, say, prepare, shown)
     except TimeoutError:
         raise CloudError("this PC is being paired already (in another window): finish or stop that one "
                          "first") from None
 
 
 def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Callable[[], float],
-          sleep: Callable[[float], None], say: Callable[[str], None], prepare: Callable[[dict], Any] | None) -> dict:
+          sleep: Callable[[float], None], say: Callable[[str], None], prepare: Callable[[dict], Any] | None,
+          shown: Callable[[dict], None] | None = None) -> dict:
     with store.lock():
         if store.path.exists():
-            raise CloudError("this PC is already paired; unpair it first")
+            raise AlreadyPaired("this PC is already paired; unpair it first")
     name = " ".join((name or socket.gethostname() or "Sim PC").split())[:NAME_MAX] or "Sim PC"
     mine = fingerprint()
     http = _http(api, http)
@@ -1480,6 +1527,10 @@ def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Calla
         f"  {start['verification_uri_complete']}\n"
         f"and check the code {start['user_code']} and this PC's fingerprint {show_fingerprint(mine)}.\n"
         f"Waiting for approval (the code lasts {start['expires_in'] // 60} minutes)...")
+    if shown is not None:
+        shown({"user_code": start["user_code"], "verification_uri": start.get("verification_uri"),
+               "verification_uri_complete": start["verification_uri_complete"],
+               "fingerprint": show_fingerprint(mine), "expires_in": start["expires_in"]})
     interval = max(1, int(start["interval"]))
     # Past the code's own time by both of the API's windows (COLLECT_S each): an approved pairing can
     # be collected for one, and the pass, once collected, is handed out again for another (an answer
@@ -1519,13 +1570,33 @@ def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Calla
             interval += 5
             continue
         if error == "access_denied":
-            raise CloudError("the owner turned this PC down")
+            raise TurnedDown("the owner turned this PC down")
         if error == "expired_token":
-            raise CloudError("the code ran out before it was approved; start again")
+            raise Expired("the code ran out before it was approved; start again")
         # Anything else (the API busy, a proxy's page, a code this app doesn't know) isn't a no: the
         # code is still good till it runs out.
         continue
-    raise CloudError("the code ran out before it was approved; start again")
+    raise Expired("the code ran out before it was approved; start again")
+
+
+def sign_in(api: str | None = None, name: str | None = None, config: str | None = None, **kw: Any) -> dict:
+    """Pair this PC (`pair`) and make its profile as it's approved, seeded from the self-hosted
+    config.yaml (`config`: see _self_hosted_config). For the command line and the tray. `api` None:
+    default_api()."""
+    if inspect() is not None:
+        raise AlreadyPaired("This PC is already paired (or its pairing is damaged): unpair it first.")
+    seed = _seed(config)
+    return pair(store(), api or default_api(), name,
+                prepare=lambda rec: make_profile(folder_key(rec), rec, seed), **kw)
+
+
+def left_behind_note(d: dict) -> str | None:
+    """After a pairing: a note about an earlier pairing's rounds that can't be sent under this one."""
+    if n := _left_behind(home_for(folder_key(d))):
+        # (a pairing's rounds go up under that pairing only: there's no way to move them to this one)
+        return (f"Note: {n} round(s) from an earlier pairing of this PC weren't confirmed as on RoundLocker "
+                "Cloud. They can't be sent under this pairing: what didn't arrive stays on this PC only.")
+    return None
 
 
 def _error(r: Any) -> str | None:
@@ -1638,17 +1709,12 @@ def main(argv: list[str] | None = None) -> None:
     restart = "Restart RoundLocker to apply."
     try:
         if a.cmd == "pair":
-            if inspect() is not None:
-                sys.exit("This PC is already paired (or its pairing is damaged): unpair it first.")
-            seed = _seed(a.config)
-            d = pair(st, a.api, a.name, prepare=lambda rec: make_profile(folder_key(rec), rec, seed))
+            d = sign_in(a.api, a.name, a.config)
             print(f"Paired as {d['name']!r} (sim {d['sim_name']!r}) {_default_league(d)}; its RoundLocker is in "
                   f"{home_for(folder_key(d))}. No provider keys are copied. "
                   + restart)
-            if n := _left_behind(home_for(folder_key(d))):
-                # (a pairing's rounds go up under that pairing only: there's no way to move them to this one)
-                print(f"Note: {n} round(s) from an earlier pairing of this PC weren't confirmed as on RoundLocker "
-                      "Cloud. They can't be sent under this pairing: what didn't arrive stays on this PC only.")
+            if note := left_behind_note(d):
+                print(note)
             return
         prof = inspect()   # (damaged, it can still be looked at and unpaired)
         if prof is None:
@@ -1712,7 +1778,7 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit("Not brought up to date (what's kept stays): "
                          + ", ".join(done.failed + (["the booth settings"] if done.settings_failed else [])))
         elif a.cmd == "unpair":
-            _unpair(prof, st, a.force)
+            unpair(prof, st, a.force)
             print("Unpaired: this PC is a self-hosted booth again, with its own data"
                   + (f" (the rest of the profile, its season file, backups, settings and logs, is kept in "
                      f"{prof.home})" if prof.home else "") + ". " + restart)
@@ -1780,70 +1846,80 @@ def _status(prof: Profile) -> None:
                 print(f"  {uuid}: {what}")
 
 
-def _unpair(prof: Profile, st: TokenStore, force: bool) -> None:
+def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None] = print,
+           held: tuple[str, ...] = (), wait: float = 0) -> None:
     """Without `force`: refuses while RoundLocker runs with this pairing (its lifecycle lock), and, under
     that lock, unless it's still the pairing checked and every round is acknowledged; then the API
     must confirm removing the PC (204) before the pairing is forgotten here. With `force`: says what's
     left behind, and forgets it here whatever the API said (or a damaged pairing). Either way the
     profile's copies of the cloud's (the history file, the leagues) are deleted and its season file,
     backups, settings and logs kept (`_forget_cloud_copies`); without `force`, each earlier pairing's
-    whole profile whose every round is on RoundLocker Cloud is deleted too (`_forget_earlier`)."""
+    whole profile whose every round is on RoundLocker Cloud is deleted too (`_forget_earlier`).
+    A refusal raises NotUnpaired (Running, Unsent), with nothing changed. `held`: the lifecycle locks
+    the caller holds itself (the paired tray's own); `wait`: how long to wait for the others (a booth
+    just stopped). `say` gets what's said along the way."""
     if prof.damage:
         if not force:
-            sys.exit(f"Not unpaired: {prof.damage}. Pass --force to forget this PC's pairing here.")
+            raise NotUnpaired(f"Not unpaired: {prof.damage}. Pass --force to forget this PC's pairing here.",
+                              prof.damage)
         left = _local(prof)
         if left:
-            print(f"Left on this PC only, never sent ({prof.home}):\n{_describe(left)}")
-        print("The pairing couldn't be used, so RoundLocker Cloud wasn't asked to remove this PC: remove it "
-              "from the sims on the site.")
+            say(f"Left on this PC only, never sent ({prof.home}):\n{_describe(left)}")
+        say("The pairing couldn't be used, so RoundLocker Cloud wasn't asked to remove this PC: remove it "
+            "from the sims on the site.")
         forget(st, None, prof.seen)
-        _forget_cloud_copies(prof)
+        _forget_cloud_copies(prof, say)
         return
-    with ExitStack() as held:
+    with ExitStack() as locked:
         if not force:
             try:
                 for who in LIFECYCLE:
-                    held.enter_context(_lifecycle(prof.home, who, 0))
+                    if who not in held:
+                        locked.enter_context(_lifecycle(prof.home, who, wait))
             except TimeoutError:
-                sys.exit("Not unpaired: RoundLocker is running with this pairing; stop RoundLocker first.")
+                raise Running("Not unpaired: RoundLocker is running with this pairing; stop RoundLocker first.",
+                              "a booth is still running with this pairing") from None
             now = inspect()
             if now is None or now.damage or now.bound != prof.bound:
-                sys.exit("Not unpaired: this PC's pairing changed meanwhile; run it again.")
+                raise Running("Not unpaired: this PC's pairing changed meanwhile; run it again.",
+                              "this PC's pairing changed meanwhile (it was signed out or in again elsewhere)")
         left = _local(prof)
         if left is None:
             left = [("?", "the season file can't be read")]
         if left and not force:
-            sys.exit(f"Not unpaired: {len(left)} round(s) aren't on RoundLocker Cloud yet:\n{_describe(left)}\n"
-                     "Let them upload (cloud upload), or pass --force to unpair and leave them on this PC only.")
+            raise Unsent(f"Not unpaired: {len(left)} round(s) aren't on RoundLocker Cloud yet:\n{_describe(left)}\n"
+                         "Let them upload (cloud upload), or pass --force to unpair and leave them on this PC only.",
+                         left)
         try:
             Cloud(st, expect=prof.bound).revoke()
         except Refused as e:
             if e.code == SIGNED_OUT:   # (an earlier unpair got through; its answer never arrived)
-                print("RoundLocker Cloud had already removed this PC (an earlier unpair).")
+                say("RoundLocker Cloud had already removed this PC (an earlier unpair).")
             elif not force:
-                sys.exit("Not unpaired: RoundLocker Cloud no longer accepts this PC, so it can't confirm removing "
-                         "it. Remove this PC from the sims on the site, then unpair with --force.")
+                raise NotUnpaired("Not unpaired: RoundLocker Cloud no longer accepts this PC, so it can't confirm "
+                                  "removing it. Remove this PC from the sims on the site, then unpair with --force.",
+                                  "it no longer accepts this PC") from None
             else:
-                print("RoundLocker Cloud no longer accepts this PC, so removing it wasn't confirmed: remove it from "
-                      "the sims on the site.")
+                say("RoundLocker Cloud no longer accepts this PC, so removing it wasn't confirmed: remove it from "
+                    "the sims on the site.")
         except CloudError as e:
             if not force:
-                sys.exit(f"Not unpaired: {e}. Pass --force to forget the pairing here anyway (then remove this "
-                         "PC from the sims on the site).")
-            print(f"RoundLocker Cloud didn't confirm removing this PC ({e}): remove it from the sims on the site.")
+                raise NotUnpaired(f"Not unpaired: {e}. Pass --force to forget the pairing here anyway (then remove "
+                                  "this PC from the sims on the site).", str(e)) from None
+            say(f"RoundLocker Cloud didn't confirm removing this PC ({e}): remove it from the sims on the site.")
         except Exception as e:   # noqa: BLE001 - whatever went wrong, a forced unpair still forgets it here
             if not force:
                 raise
-            print(f"RoundLocker Cloud wasn't asked to remove this PC ({e!r}): remove it from the sims on the site.")
+            say(f"RoundLocker Cloud wasn't asked to remove this PC ({e!r}): remove it from the sims on the site.")
         if left:
-            print(f"Left on this PC only, never sent ({prof.home}):\n{_describe(left)}")
+            say(f"Left on this PC only, never sent ({prof.home}):\n{_describe(left)}")
         forget(st, prof.bound)
-        _forget_cloud_copies(prof)
+        _forget_cloud_copies(prof, say)
         if not force:
-            _forget_earlier(st, prof.home)
+            _forget_earlier(st, prof.home, say)
 
 
-def _forget_cloud_copies(prof: Profile) -> None:
+def _forget_cloud_copies(prof: Profile, say: Callable[[str], None] = print) -> None:
     """The cloud's copies kept in the profile go with the pairing: the history answers (cloud_history,
     with SQLite's files beside it), the leagues (cloud_leagues) and the booth settings (cloud_settings);
     another pairing's are its own. The profile's own season file, its backups, config.yaml and logs
@@ -1858,8 +1934,8 @@ def _forget_cloud_copies(prof: Profile) -> None:
         if cloud_settings.forget(prof.logs):
             gone.append(cloud_settings.FILE)
     except (OSError, TimeoutError) as e:
-        print(f"{cloud_settings.path_for(prof.logs)} couldn't be deleted ({e}): delete it by hand once RoundLocker "
-              "is stopped.")
+        say(f"{cloud_settings.path_for(prof.logs)} couldn't be deleted ({e}): delete it by hand once RoundLocker "
+            "is stopped.")
     history = prof.logs / cloud_history.FILE
     for path in [history.with_name(history.name + end) for end in ("", "-wal", "-shm", "-journal")]:
         try:
@@ -1868,7 +1944,7 @@ def _forget_cloud_copies(prof: Profile) -> None:
         except FileNotFoundError:
             pass
         except OSError as e:   # (a booth still running: a forced unpair, on Windows)
-            print(f"{path} couldn't be deleted ({e}): delete it by hand once RoundLocker is stopped.")
+            say(f"{path} couldn't be deleted ({e}): delete it by hand once RoundLocker is stopped.")
     folder = prof.logs / cloud_leagues.FOLDER
     there = folder.exists()
     try:
@@ -1876,13 +1952,13 @@ def _forget_cloud_copies(prof: Profile) -> None:
         if there:
             gone.append(f"{cloud_leagues.FOLDER}{os.sep}")
     except (OSError, TimeoutError) as e:
-        print(f"The leagues kept in {folder} couldn't be deleted ({e}): delete that folder by hand.")
+        say(f"The leagues kept in {folder} couldn't be deleted ({e}): delete that folder by hand.")
     if gone:
-        print(f"Deleted RoundLocker Cloud's copies from {prof.logs}: {', '.join(gone)} (the history answers, "
-              "leagues and booth settings it gave this PC). Kept: the season file and its backups.")
+        say(f"Deleted RoundLocker Cloud's copies from {prof.logs}: {', '.join(gone)} (the history answers, "
+            "leagues and booth settings it gave this PC). Kept: the season file and its backups.")
 
 
-def _forget_earlier(st: TokenStore, home: Path) -> None:
+def _forget_earlier(st: TokenStore, home: Path, say: Callable[[str], None] = print) -> None:
     """As the PC is unpaired (not --force): each earlier pairing's profile (root()'s other homes) whose
     every round is on RoundLocker Cloud, as `_left_behind` judges it, is deleted whole; one with rounds
     that aren't, whose season file can't be read, or that RoundLocker is running in, is kept. Under the
@@ -1893,12 +1969,12 @@ def _forget_earlier(st: TokenStore, home: Path) -> None:
         try:
             locked.enter_context(st.lock())
         except TimeoutError as e:
-            print(f"This PC is unpaired, but its earlier pairings' profiles weren't looked at ({e}): they're kept.")
+            say(f"This PC is unpaired, but its earlier pairings' profiles weren't looked at ({e}): they're kept.")
             return
         try:
             rec = st.read()
         except Exception as e:   # noqa: BLE001 - a marker there that can't be read: whose it is can't be told
-            print(f"This PC's pairing file can't be read ({e}): no earlier pairing's profile was deleted.")
+            say(f"This PC's pairing file can't be read ({e}): no earlier pairing's profile was deleted.")
             return
         current = folder_key(rec) if rec is not None else None
         try:
@@ -1908,10 +1984,10 @@ def _forget_earlier(st: TokenStore, home: Path) -> None:
         except OSError:
             return
         for other in others:
-            _forget_one(other)
+            _forget_one(other, say)
 
 
-def _forget_one(other: Path) -> None:
+def _forget_one(other: Path, say: Callable[[str], None] = print) -> None:
     """One earlier pairing's profile, deleted whole if every round in it is on RoundLocker Cloud (and nothing
     runs in it); else kept. Says which."""
     import shutil
@@ -1924,25 +2000,25 @@ def _forget_one(other: Path) -> None:
                 held.enter_context(_lifecycle(other, who, 0))
             left = cloud_rounds.outstanding(str(other / "logs" / "season.db"))
     except TimeoutError:
-        print(f"Kept {other}, an earlier pairing's profile: RoundLocker is running in it.")
+        say(f"Kept {other}, an earlier pairing's profile: RoundLocker is running in it.")
         return
     except Exception as e:   # noqa: BLE001 - a damaged or busy season file
-        print(f"Kept {other}, an earlier pairing's profile: its season file can't be read ({e}).")
+        say(f"Kept {other}, an earlier pairing's profile: its season file can't be read ({e}).")
         return
     if left:
-        print(f"Kept {other}, an earlier pairing's profile: {len(left)} round(s) in it aren't on RoundLocker Cloud.")
+        say(f"Kept {other}, an earlier pairing's profile: {len(left)} round(s) in it aren't on RoundLocker Cloud.")
         return
     shutil.rmtree(other, ignore_errors=True)
     if other.exists():
-        print(f"{other}, an earlier pairing's profile with every round on RoundLocker Cloud, couldn't all be deleted "
-              "(a file in it held open?): delete that folder by hand.")
+        say(f"{other}, an earlier pairing's profile with every round on RoundLocker Cloud, couldn't all be deleted "
+            "(a file in it held open?): delete that folder by hand.")
         return
     try:
         (root() / f"{other.name}.lock").unlink(missing_ok=True)
     except OSError:
         pass
-    print(f"Deleted {other}, an earlier pairing's whole profile (its settings and .env keys, season file with its "
-          "practice stretches, backups and logs): every round in it is on RoundLocker Cloud.")
+    say(f"Deleted {other}, an earlier pairing's whole profile (its settings and .env keys, season file with its "
+        "practice stretches, backups and logs): every round in it is on RoundLocker Cloud.")
 
 if __name__ == "__main__":
     main()

@@ -732,6 +732,22 @@ def test_unpair_refuses_with_rounds_not_on_the_cloud_and_force_says_what_is_stra
     assert "never sent" in out and u in out and cloud.locate() is None and api.revoked
 
 
+def test_unpairs_refusals_say_whether_forcing_it_would_do(api, monkeypatch):
+    prof = _pair_cli(api, monkeypatch)
+    u = _unsent_round(prof)
+    st = cloud.store()
+    with cloud.running(prof, "tray"):
+        with pytest.raises(cloud.Running) as e:
+            cloud.unpair(prof, st, False)
+        assert not e.value.forceable and "stop RoundLocker first" in str(e.value)
+        with pytest.raises(cloud.Unsent) as e:
+            cloud.unpair(prof, st, False, held=("tray",))     # (the paired tray's own lock)
+    assert e.value.forceable and e.value.rounds[0][0] == u and e.value.why == "1 round(s) aren't on RoundLocker Cloud yet"
+    said = []
+    cloud.unpair(prof, st, True, say=said.append)
+    assert any(u in s for s in said) and cloud.locate() is None and api.revoked
+
+
 def test_unpair_keeps_the_pairing_when_the_cloud_cant_remove_the_pc_unless_forced(api, monkeypatch):
     _pair_cli(api, monkeypatch)
     real = api.__call__
@@ -787,8 +803,8 @@ def test_unpair_sends_the_revoke_only_for_the_pairing_it_checked(api, monkeypatc
     with pytest.raises(cloud.PairingChanged):
         cloud.Cloud(cloud.store(), expect=prof.bound)
     before = len(api.calls)
-    with pytest.raises(SystemExit):
-        cloud._unpair(prof, cloud.store(), force=False)
+    with pytest.raises(cloud.Running, match="changed meanwhile"):
+        cloud.unpair(prof, cloud.store(), force=False)
     assert len(api.calls) == before and cloud.marker().exists()
 
 
@@ -966,10 +982,10 @@ def test_recovering_a_damaged_pairing_never_deletes_one_made_meanwhile(api, monk
     assert prof.damage and prof.seen
     cloud.marker().write_text(good)   # (another process repaired it, or paired again, meanwhile)
     with pytest.raises(cloud.PairingChanged, match="kept"):
-        cloud._unpair(prof, cloud.store(), force=True)
+        cloud.unpair(prof, cloud.store(), force=True)
     assert cloud.marker().read_text() == good and cloud.locate() is not None
     cloud.marker().write_text("{damaged")
-    cloud._unpair(cloud.inspect(), cloud.store(), force=True)   # (the one looked at: forgotten)
+    cloud.unpair(cloud.inspect(), cloud.store(), force=True)   # (the one looked at: forgotten)
     assert not cloud.marker().exists()
 
 
@@ -1468,10 +1484,10 @@ def test_an_unpair_never_takes_a_pairing_made_meanwhile_for_an_earlier_one(api, 
     first = _pair_cli(api, monkeypatch)
     real = cloud._forget_earlier
 
-    def paired_meanwhile(st, home):   # (another window pairs this PC as the unpair finishes)
+    def paired_meanwhile(st, home, say):   # (another window pairs this PC as the unpair finishes)
         nonlocal again
         again = _pair_again(api, monkeypatch, "d2")
-        real(st, home)
+        real(st, home, say)
     again = None
     monkeypatch.setattr(cloud, "_forget_earlier", paired_meanwhile)
     cloud.main(["unpair"])

@@ -718,7 +718,7 @@ async def test_removing_or_changing_pairing_stops_even_cached_proxy_calls(proxy,
         rec["sim_name"] = "Other bay"
         store.write(rec)
     else:
-        cloud._unpair(cloud.startup, store, change == "force")
+        cloud.unpair(cloud.startup, store, change == "force")
     with pytest.raises(Quiet, match="not_paired"):
         await ai.post("line", {})
     assert ai.stopped and not ai.ticket and not ai.token and len(proxy.requests) == 1
