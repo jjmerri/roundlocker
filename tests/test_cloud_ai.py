@@ -1576,6 +1576,30 @@ async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
         booth.store.db.close()
 
 
+async def test_a_load_played_from_as_it_runs_out_of_time_is_still_the_tees_round(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
+        load = booth._load_hole
+        booth.store.db.execute("INSERT INTO shots (session_id, ts, player, is_putt, record_uuid) VALUES (?, ?, ?, 0, ?)",
+                               (booth.store.session_id, time.time(), "Ann", load[0]))   # (the drive, just in time)
+        booth._load_hole = load = (load[0], "Wynn", time.monotonic() - cfg.commentary.preround_ttl_seconds - 1)
+        booth._load_expired(load)
+        assert booth._load_hole is load
+        await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
+                                                               lie="Tee")))
+        assert booth.round.uuid == load[0]
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_last_closer(proxy, monkeypatch):
     from commentator.engine import paired
 
@@ -1658,6 +1682,8 @@ async def test_commentary_first_granted_mid_hole_shows_once_it_starts(proxy):
         await booth.ai.sync()
         booth._booth_state("on", booth.ai.plan)
         assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) is None
+        booth.set_commentary(True)   # (the overlay clicked: the hole in play isn't bought for it)
+        assert not booth.commentary_on and not booth.ai.ticket
         r.seq = 2
         booth._confirm(r)
         assert booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"

@@ -270,7 +270,8 @@ class PairedEngine(Engine):
 
     def _start_round(self, r):
         loaded, joined = self._load_hole, None
-        if loaded and time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds:
+        if (loaded and time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds
+                and not self._load_played(loaded)):
             self._end_load("no tee for it", expired=True)
             if r.uuid == loaded[0]:   # (its opener, written a moment after, taken at the tee: not its round all the same)
                 r.uuid = str(uuid.uuid4())
@@ -321,7 +322,7 @@ class PairedEngine(Engine):
 
     def set_commentary(self, on: bool) -> None:
         self._want_air = on = on and not self.held_off
-        if not self.ai.ready:
+        if not self.ai.ready or self._booth_taken != "on":   # (a grant waiting for its hole: taken up then)
             return
         on = on and not self._muted
         super().set_commentary(on)
@@ -445,8 +446,12 @@ class PairedEngine(Engine):
             self.state.shots.clear()
         self.store.begin_round(uuid, course=r.course, players=dict(r.roster), seats=r.slot_names, fresh=True)
 
+    def _load_played(self, load: tuple[str, str | None, float]) -> bool:
+        """A shot recorded in the load's round (its tee late in being read): it's that round's, not left."""
+        return self.store.db.execute("SELECT 1 FROM shots WHERE record_uuid = ? LIMIT 1", (load[0],)).fetchone() is not None
+
     def _load_expired(self, load: tuple[str, str | None, float]) -> None:
-        if self._load_hole is load and (self.round is None or self.round.ended):
+        if self._load_hole is load and (self.round is None or self.round.ended) and not self._load_played(load):
             self._end_load("no tee for it", expired=True)
 
     async def _connect_booth(self, sleep=None, recheck: bool = False):
