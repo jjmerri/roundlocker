@@ -102,8 +102,13 @@ def hole_label(hud: Hud, number: int | None) -> str:
 
 def _gspro_name(player_text: str) -> str:
     """GSPro's name in the player box: cut at the score or shot marker ("David E Shot 1" on the tee,
-    "David 2nd (E) Shot 2" after)."""
-    return re.split(r"\s+(?:(?:E|[+-]\d+|Shot|\d+(?:st|nd|rd|th))\b|\()", player_text.strip(), maxsplit=1)[0].strip()
+    "David 2nd (E) Shot 2" after), or, with no score read (online play's box), at the distance to the
+    pin ("Bsizzle7231 140.4yd 10ft")."""
+    text = player_text.strip()
+    name = re.split(r"\s+(?:(?:E|[+-]\d+|Shot|\d+(?:st|nd|rd|th))\b|\()", text, maxsplit=1)[0].strip()
+    if name == text:   # (no score or shot marker: the distance, when more of the box follows it)
+        name = re.split(r"\s+\d+(?:\.\d+)?\s*(?i:yds?|yards?|ft|feet)\b(?=\s+\S)", text, maxsplit=1)[0].strip()
+    return name
 
 
 def _tile_values(tiles: dict[str, str], unit: str) -> tuple:

@@ -5455,6 +5455,7 @@ async def test_setup_shamble_stops_the_log_calling_it_a_scramble(tmp_path):
 
 
 def test_without_a_league_the_shot_goes_to_the_rounds_gspro_name(tmp_path):
+    from commentator.engine.common import _gspro_name
     from commentator.league import League
     e = _engine(tmp_path)
     e.league = League.load(None)
@@ -5465,6 +5466,11 @@ def test_without_a_league_the_shot_goes_to_the_rounds_gspro_name(tmp_path):
     # After the tee GSPro adds the stroke ordinal and a bracketed score: "David 2nd (E) Shot 2".
     assert e._player("Alex 2nd (E) Shot 2 158.3 YDS", None) == "Alex"
     assert e._player("Sam 3rd (+5) Shot 3 4 FT 7", None) == "Sam"
+    # Online play's box can read with no score: the name is cut at the distance to the pin.
+    assert e._player("Alex 140.4yd 10ft 5 Rough 1 2 3 4", None) == "Alex"
+    assert e._player("Sam 21ft 1 Oft 1 Green 1 2 3", None) == "Sam"
+    assert e._player("Sam 65 ft 6 Oft 4 Green 2 3", None) == "Sam"
+    assert _gspro_name("Alex 300yd E Shot 1") == "Alex 300yd" and _gspro_name("Alex 300yd") == "Alex 300yd"
 
 
 async def test_a_round_ends_after_its_last_shot_is_recorded(tmp_path):
