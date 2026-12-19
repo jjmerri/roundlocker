@@ -1335,7 +1335,7 @@ def test_signing_out_with_rounds_not_sent_offers_sign_out_anyway_and_cancel_star
 def test_signing_out_when_the_site_cant_confirm_it_offers_sign_out_anyway(tmp_path, api, monkeypatch):
     import httpx
 
-    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True, True], choices=[1, 0])
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True, True], choices=[1, 0, 0])
     t.booth.state = "stopped"
     api.hook = lambda req: httpx.Response(503, json={"detail": "down"}) if req.method == "DELETE" else None
     with cloud.running(t.cloud, "tray"):
@@ -1411,14 +1411,16 @@ def test_signing_out_anyway_offline_says_to_remove_the_pc_on_the_site(tmp_path, 
 
     from tests.test_cloud import _unsent_round
 
-    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0])
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0, 0])
     _unsent_round(t.cloud)
     api.hook = lambda req: httpx.Response(503, json={"detail": "down"}) if req.method == "DELETE" else None
     with cloud.running(t.cloud, "tray"):
         assert t._unpair() is True
     assert not cloud.marker().exists()
-    assert t.ui.said[-1].startswith("Signed out, but RoundLocker Cloud didn't confirm removing this PC")
-    assert t.ui.said[-1].endswith("remove it from the sims on the site.")
+    note, buttons = t.ui.offered[-1]   # (waited for: read before RoundLocker restarts)
+    assert buttons == ["OK"] and note.startswith("Signed out of RoundLocker Cloud, but:")
+    assert "didn't confirm removing this PC" in note and note.endswith("remove it from the sims on the site.")
+    assert "earlier sign-in's folder" in t.ui.offered[0][0]
 
 
 def test_a_season_file_that_cant_be_read_isnt_offered_as_one_round_to_wait_for():
@@ -1587,3 +1589,43 @@ def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, a
     assert shown(plain) == []
     monkeypatch.setattr(appdir, "STARTED_ENV", {cloud.PREVIEW_ENV: "1"})
     assert shown(plain) == ["Sign in to RoundLocker Cloud..."]
+
+
+def test_sign_out_offer_says_which_rounds_waiting_wont_send():
+    from commentator import tray
+
+    e = cloud.Unsent("x", [("a", "round 1"), ("b", "round 2")])
+    assert "leave RoundLocker running" in tray.unpair_offer(e) and "retry-refused" not in tray.unpair_offer(e)
+    e = cloud.Unsent("x", [("a", "round 1"), ("b", "round 2")], {"a"})
+    text = tray.unpair_offer(e)
+    assert "refused 1 of them" in text and "--retry-refused" in text and "for the others" in text
+    assert "for the others" not in tray.unpair_offer(cloud.Unsent("x", [("a", "round 1")], {"a"}))
+
+
+def test_rounds_the_site_refused_too_often_are_the_ones_given_up(tmp_path):
+    from commentator import cloud_rounds
+
+    import sqlite3
+
+    db = str(tmp_path / "s.db")
+    sqlite3.connect(db).close()
+    conn = cloud_rounds.connect(db)
+    ver = cloud_rounds._version()
+    for uuid, refusals, by in (("a", cloud_rounds.MAX_REFUSALS, ver), ("b", 1, ver),
+                               ("c", cloud_rounds.MAX_REFUSALS, "0.0.1")):
+        conn.execute("INSERT INTO cloud_uploads (uuid, revision, refusals, refused_by) VALUES (?, 0, ?, ?)",
+                     (uuid, refusals, by))
+    conn.close()
+    assert cloud_rounds.given_up(db) == {"a"}
+
+
+def test_the_mode_chooser_wont_sign_in_beside_a_booth_started_elsewhere(tmp_path, monkeypatch):
+    from commentator import tray
+
+    found = [[(42, 1)], None, []]
+    monkeypatch.setattr(tray, "booth_processes", lambda: found.pop(0))
+    signed = []
+    monkeypatch.setattr(tray, "sign_in", lambda ui, config: signed.append(1))
+    ui = _Ui(picks=[0, 0, 0, 1])
+    assert tray.choose_mode(ui, None) == "self"
+    assert "already running" in ui.said[0] and "couldn't say" in ui.said[1] and signed == [1]

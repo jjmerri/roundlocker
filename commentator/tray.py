@@ -186,16 +186,28 @@ def unpair_offer(e) -> str:
     what to say."""
     from . import cloud
 
+    kept = "\n\nSigning out anyway also keeps any earlier sign-in's folder on this PC."
     if isinstance(e, cloud.Unsent) and e.unreadable:
         return ("This PC's season file can't be read, so it can't tell whether every round from this PC is on "
-                "RoundLocker Cloud. Signing out now may leave rounds on this PC only: they'd never be sent.")
+                "RoundLocker Cloud. Signing out now may leave rounds on this PC only: they'd never be sent." + kept)
     if isinstance(e, cloud.Unsent):
         rounds = "\n".join(f"  {what}" for _, what in e.rounds[:5]) + ("\n  ..." if len(e.rounds) > 5 else "")
+        waiting = len(e.rounds) - len(e.given_up)
+        if not e.given_up:
+            send = ("To send them, cancel and leave RoundLocker running (connected to the internet) for a few "
+                    "minutes first.")
+        else:
+            send = (f"RoundLocker Cloud has refused {len(e.given_up)} of them too often, and RoundLocker has "
+                    "stopped trying: waiting won't send those. To try them again, cancel and run "
+                    "python -m commentator.cloud upload --retry-refused in the Command prompt (More, in the tray menu)"
+                    + (", then leave RoundLocker running a few minutes for the others." if waiting else "."))
         return (f"{len(e.rounds)} round(s) from this PC aren't on RoundLocker Cloud yet:\n{rounds}\n\n"
-                "Signing out now leaves them on this PC only: they'll never be sent. To send them, cancel and "
-                "leave RoundLocker running (connected to the internet) for a few minutes first.")
+                f"Signing out now leaves them on this PC only: they'll never be sent. {send}" + kept)
     return (f"RoundLocker Cloud didn't confirm removing this PC: {e.why}.\n\n"
-            "Sign out anyway forgets the pairing on this PC; then remove this PC from the sims on the site.")
+            "Sign out anyway forgets the pairing on this PC; then remove this PC from the sims on the site." + kept)
+
+
+SIGN_OUT_NOTES = ("on the site", "by hand")   # what sign-out says that's for someone to do
 
 
 def wants_mode_choice(home: str | Path | None) -> bool:
@@ -222,6 +234,15 @@ def choose_mode(ui, config: Path) -> str | None:
             return None
         if pick == 1:
             return "self"
+        booths = booth_processes()   # (no tray's yet: any is one started some other way)
+        if booths is None:
+            ui.error("Not signed in: Windows couldn't say whether a booth is already running on this PC. "
+                     "Try again.")
+            continue
+        if booths:
+            ui.error("Not signed in: a booth is already running on this PC (started outside the tray), and "
+                     "its round can't be seen from here. Close it, then try again.")
+            continue
         if sign_in(ui, config) is not None or cloud.marker().exists():
             return "cloud"
 
@@ -1908,8 +1929,12 @@ class Tray:
                         booth.start()
                     else:
                         booth.state = was
-        if site := [text for text in said if "on the site" in text]:
-            self.info("Signed out, but " + " ".join(site))
+        if todo := [text for text in said if any(note in text for note in SIGN_OUT_NOTES)]:
+            text = "Signed out of RoundLocker Cloud, but:\n\n" + "\n\n".join(todo)
+            if self.ui is not None and self.ui.ok:   # (read before RoundLocker restarts)
+                self.ui.choose(text, ["OK"])
+            else:
+                self.info(text)
         return True
 
     def notify(self, text: str) -> None:

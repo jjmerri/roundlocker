@@ -200,8 +200,8 @@ UNREADABLE = ("?", "the season file can't be read")   # (unpair's word for round
 
 
 class Unsent(NotUnpaired):
-    def __init__(self, message: str, rounds: list[tuple[str, str]]) -> None:
-        self.rounds, self.unreadable = rounds, rounds == [UNREADABLE]
+    def __init__(self, message: str, rounds: list[tuple[str, str]], given_up: set[str] = frozenset()) -> None:
+        self.rounds, self.unreadable, self.given_up = rounds, rounds == [UNREADABLE], set(given_up)
         super().__init__(message, "the season file can't be read" if self.unreadable
                          else f"{len(rounds)} round(s) aren't on RoundLocker Cloud yet")
 
@@ -1830,6 +1830,15 @@ def _local(prof: Profile) -> list[tuple[str, str]] | None:
         return None
 
 
+def _given_up(prof: Profile) -> set[str]:
+    from . import cloud_rounds
+
+    try:
+        return cloud_rounds.given_up(str(prof.db))
+    except Exception:   # noqa: BLE001 - a damaged season file: said as unreadable already, or not at all
+        return set()
+
+
 def _status(prof: Profile) -> None:
     from . import cloud_rounds
 
@@ -1903,7 +1912,7 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
         if left and not force:
             raise Unsent(f"Not unpaired: {len(left)} round(s) aren't on RoundLocker Cloud yet:\n{_describe(left)}\n"
                          "Let them upload (cloud upload), or pass --force to unpair and leave them on this PC only.",
-                         left)
+                         left, _given_up(prof))
         try:
             Cloud(st, expect=prof.bound).revoke()
         except Refused as e:

@@ -736,6 +736,17 @@ def _version() -> str:
     return version
 
 
+def given_up(db_path: str) -> set[str]:
+    """The rounds this app version has stopped trying (MAX_REFUSALS refusals): waiting won't send them,
+    only `cloud upload --retry-refused` (or an update)."""
+    db = connect(db_path)
+    try:
+        return {r[0] for r in db.execute(f"SELECT uuid FROM cloud_uploads WHERE revision = 0 AND refusals >= "
+                                         f"{MAX_REFUSALS} AND refused_by = ?", (_version(),))}
+    finally:
+        db.close()
+
+
 def retry_refused(db_path: str) -> int:
     """Rounds left behind after MAX_REFUSALS refusals are tried again (their count starts afresh).
     Returns how many."""
