@@ -367,6 +367,8 @@ class PairedEngine(Engine):
             before = self._opener_gen
             await self._bookings_ready()
             await self._leagues_ready()   # (its sync may bring the website's settings)
+            if self._opener_gen != before:
+                return   # (backed out of, or the tee come, meanwhile)
             self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
             if gen == before:
                 gen = self._opener_gen
@@ -382,19 +384,20 @@ class PairedEngine(Engine):
 
     async def _opening_ready(self, r: Round) -> bool:
         gen = self._load_gen.get()
-        if (gen is not None and gen != self._opener_gen   # (backed out of already)
-                or not self.commentary_on or (self.round is not None and not self.round.ended)
-                or (self._booth_wanted is not None and self._booth_wanted[0] != "on")   # (an off waiting)
-                or not (people := self._people(r))):
+
+        def gone() -> bool:   # (backed out of, the tee come, or commentary off)
+            return (gen is not None and gen != self._opener_gen or not self.commentary_on
+                    or (self.round is not None and not self.round.ended)
+                    or (self._booth_wanted is not None and self._booth_wanted[0] != "on"))   # (an off waiting)
+        if gone() or not (people := self._people(r)):
             return False
         if not self._signed_off.is_set():   # (the last round's closer still being written: not the load's round's)
             with suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._signed_off.wait(), 30)
         if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
             await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
-            if (self.round is not None and not self.round.ended or not self.commentary_on
-                    or gen is not None and gen != self._opener_gen):
-                return False   # (the tee came while it played, or the load was backed out of)
+        if gone():
+            return False
         key = (r.uuid, 1)
         load = self._load_hole = (r.uuid, r.course, time.monotonic())
         self._load_mark = None

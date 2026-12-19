@@ -1604,9 +1604,12 @@ async def test_a_load_backed_out_of_while_its_opener_is_written_airs_none_of_it(
         monkeypatch.setattr(booth, "_compose", compose)
         leagues = booth._leagues_ready
 
-        async def backed_out():   # (back on the setup screen before the hole was bought)
+        async def backed_out():   # (back on the setup screen before the hole was bought, as the account synced)
             await leagues()
-            booth._setup_shown()
+            if not backed_out.once:
+                backed_out.once = True
+                booth._setup_shown()
+        backed_out.once = False
         monkeypatch.setattr(booth, "_leagues_ready", backed_out)
         n = len(proxy.tickets)
         booth._played_setup = ("Wynn", ["Ann", "Bo"], ["Ann", "Bo"], time.monotonic())
@@ -1614,6 +1617,13 @@ async def test_a_load_backed_out_of_while_its_opener_is_written_airs_none_of_it(
         await finish_background(booth)
         assert len(proxy.tickets) == n and not aired and booth._load_hole is None and booth._played_setup is None
         monkeypatch.setattr(booth, "_leagues_ready", leagues)
+        booth._signed_off.clear()   # (backed out of as the last round's closer was being written)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await asyncio.sleep(0.05)
+        booth._setup_shown()
+        booth._signed_off.set()
+        await finish_background(booth)
+        assert len(proxy.tickets) == n and not aired
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
         await finish_background(booth)
         uuid = proxy.tickets[-1]["round_id"]
