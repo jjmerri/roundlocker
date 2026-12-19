@@ -300,6 +300,8 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
     assert order == ["stop", ("installing", True)] and app.booth.state == "other"
+    order.clear()
+    assert tray.Tray.apply_update(app, clear=lambda: False) is False and order == []   # (the stream came on)
     app.booth.state, app._recover_booth = "stopped", True   # (a sign-out given up as it installed)
     order.clear()
     with pytest.raises(OSError):
@@ -361,7 +363,7 @@ def test_a_downloaded_update_installs_itself_once_gspro_has_been_closed_a_while(
 
     clock, running, applied = [0.0], [True], []
     app = SimpleNamespace(home=tmp_path, _clock=lambda: clock[0], _gspro_at=0.0, round_in_progress=lambda: None,
-                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1) or True,
+                          surely_off_air=lambda: True, apply_update=lambda clear=None: applied.append(1) or True,
                           booth=SimpleNamespace(state="running", proc=SimpleNamespace(pid=7)),
                           update=(SimpleNamespace(version="0.2.0"), tmp_path / "x.exe"),
                           struck_ago=lambda: 0.0, ui=None)
@@ -383,13 +385,21 @@ def test_a_downloaded_update_installs_itself_once_gspro_has_been_closed_a_while(
     app.booth.state, others[:] = "running", [(7, 1), (9, 2)]
     assert not idle(100.0 + tray.IDLE_INSTALL_S)             # one started since, not from here
     others[:] = [(7, 1), (8, 7)]                             # (a venv's python.exe hands over to the real one)
-    app.apply_update = lambda: applied.append(0) or False     # (another install under way: this one isn't it)
+    app.apply_update = lambda clear=None: applied.append(0) or False   # (another install under way: not this one)
     assert not idle(100.0 + tray.IDLE_INSTALL_S) and applied == [0]
+    applied.clear()
+    for f in tmp_path.rglob("*"):
+        if f.is_file() and f.suffix != ".exe":
+            f.unlink()
+    app.apply_update = lambda clear=None: applied.append(clear()) or False
+    monkeypatch.setattr(tray, "booth_processes", lambda: (setattr(app, "_stream_starts", 1), others)[1])
+    assert not idle(100.0 + tray.IDLE_INSTALL_S) and applied == [False]   # (the stream started as it looked)
+    monkeypatch.setattr(tray, "booth_processes", lambda: others)
     applied.clear()
     for f in tmp_path.rglob("*"):   # (as if not tried: the test goes on)
         if f.is_file() and f.suffix != ".exe":
             f.unlink()
-    app.apply_update = lambda: applied.append(1) or True
+    app.apply_update = lambda clear=None: applied.append(1) or True
     assert idle(100.0 + tray.IDLE_INSTALL_S) and applied == [1]
     assert not idle(200.0 + tray.IDLE_INSTALL_S) and applied == [1]   # tried once
 
@@ -405,7 +415,7 @@ def test_an_update_installs_with_gspro_open_after_a_countdown_once_nobodys_playe
         shown.append(text)
         return answers.pop(0)()
     app = SimpleNamespace(home=tmp_path, _clock=lambda: clock[0], _gspro_at=0.0, round_in_progress=lambda: False,
-                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1) or True,
+                          surely_off_air=lambda: True, apply_update=lambda clear=None: applied.append(1) or True,
                           booth=SimpleNamespace(state="running", proc=SimpleNamespace(pid=7)),
                           update=(SimpleNamespace(version="0.2.0"), tmp_path / "x.exe"),
                           struck_ago=lambda: struck[0], ui=SimpleNamespace(ok=True, countdown=countdown))

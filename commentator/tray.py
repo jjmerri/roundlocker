@@ -1467,6 +1467,7 @@ class Tray:
         """OBS's output started, unless RoundLocker is restarting to switch (said so). Whether it started."""
         with _taking_turns(self):
             if not _restarting(self):
+                self._stream_starts = getattr(self, "_stream_starts", 0) + 1   # (an idle install looking: not now)
                 obs.start()
                 return True
         self.notify(STREAM_NOT_STARTED)
@@ -1703,12 +1704,13 @@ class Tray:
         finally:
             self._refresh()
 
-    def apply_update(self, *_) -> bool:
-        """Whether it's installing (this app quits for it); False if not, as another's already under way."""
+    def apply_update(self, *_, clear=None) -> bool:
+        """Whether it's installing (this app quits for it); False if not, as another's already under way
+        or `clear()`, asked in turn with stream starts, says something's come on since it was looked at."""
         if not self.update:
             return False
         with _taking_turns(self):
-            if _restarting(self):
+            if _restarting(self) or (clear is not None and not clear()):
                 return False
             self._installing = True   # (nothing's started as it installs: the booth stays stopped)
         was = self.booth.state
@@ -1778,6 +1780,7 @@ class Tray:
         from . import updater
 
         now = self._clock()
+        streams = getattr(self, "_stream_starts", 0)
         open_ = gspro_running()
         if open_:
             self._gspro_at = now
@@ -1810,8 +1813,8 @@ class Tray:
         else:
             log.info("Installing the update to %s: GSPro's been closed %d minutes", version, (now - self._gspro_at) // 60)
         updater.mark_auto(self.home / "updates", version)
-        try:
-            return self.apply_update()
+        try:   # (not if the stream's been started from the menu since it was looked at)
+            return self.apply_update(clear=lambda: getattr(self, "_stream_starts", 0) == streams)
         except Exception:
             log.exception("Installing the update to %s failed", version)
             self.notify(f"RoundLocker {version} didn't install: choose Restart to update in the menu.")

@@ -698,6 +698,8 @@ class SetupWatchMixin:
             lines = self._canned_opener(r, first, preround=True)
         else:
             await self._history_ready(names)   # (paired: the players' histories, a moment at most)
+            if gen is not None and gen != self._opener_gen:
+                return   # (superseded meanwhile: not written for nothing)
             user, facts_text = self._opener_io(r, first=first, preround=True)
             lines = await self._compose("opener", self.opener_llm, user, facts_text, [], mode="round",
                                         system=self._system_league if is_league else self._system_practice,

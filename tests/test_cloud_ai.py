@@ -1618,6 +1618,25 @@ async def test_a_round_joined_over_its_load_is_never_a_stopped_booths_continued(
         booth.store.db.close()
 
 
+async def test_a_load_opener_superseded_as_it_waits_for_histories_isnt_written(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+
+        async def histories(names):   # (the tee come meanwhile)
+            booth._opener_gen += 1
+        booth._history_ready = histories
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert proxy.tickets and not [q for q in proxy.requests if json.loads(q.content).get("role") == "opener"]
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_last_closer(proxy, monkeypatch):
     from commentator.engine import paired
 
