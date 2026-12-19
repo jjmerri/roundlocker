@@ -52,6 +52,7 @@ class PairedEngine(Engine):
         self._confirmed = None
         self._opened_round: str | None = None
         self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
+        self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._want_air = cfg.commentary.enabled
         self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
@@ -213,7 +214,9 @@ class PairedEngine(Engine):
             if self.ai.hole == (self._load_hole[0], 1) and (self.round is None or self.round.ended):
                 self.ai.leave()
             self._load_hole = None
-            self.store.set_aside_said()   # (its opener isn't the next round's)
+            self.store.set_aside_said()   # (its opener isn't the next round's, nor still to play)
+            if self._load_mark is not None and self.speech is not None:
+                self.speech.drop_since(self._load_mark)
 
     def _in_round(self) -> bool:
         load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
@@ -253,6 +256,8 @@ class PairedEngine(Engine):
             # by this UUID), nor its record taken for a stopped booth's round continued.
             r.uuid, r.fresh_start = loaded[0], True
         else:
+            if loaded:   # (another course, or a load long gone: its opener isn't this round's)
+                self.store.set_aside_said()
             loaded = None
         loaded = loaded if loaded and self.ai.hole == (loaded[0], 1) and self.ai.ticket else None
         self._confirmed = self._last_minimap = None
@@ -347,6 +352,7 @@ class PairedEngine(Engine):
         self.ai.select(*key, people)
         await self.ai.admit()
         if self.ai.hole == key and self.ai.ticket and not self.ai.suppressed("opener"):
+            self._load_mark = self.speech.exchange_mark() if self.speech is not None else None
             log.info("Hole 1 admitted as %s loads (%d player(s)): the opener airs over the load", r.course, people)
             return True
         log.info("Hole 1 not admitted as %s loads; the opener waits for the first drive", r.course)
