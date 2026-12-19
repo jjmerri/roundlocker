@@ -23,6 +23,7 @@ NO_BOOTH_S = 60      # no commentary for this bay: how often the cloud is asked 
 WHY_S = 300          # ...and how often why (a pass's refusal: the plan, or a venue's bay switched off)
 ON_RECHECK_S = 300   # commentary on: how often the cloud is asked whether it still is (and as each round starts)
 MUTE_POLL_S = 1.0    # how often the tray's "Mute commentary for now" file is looked for
+SIGN_OFF_WAIT_S = 30   # a load waits this long for the last round's closer to be written, else opens after the drive
 
 
 class PairedSpeech(SpeechQueue):
@@ -235,6 +236,7 @@ class PairedEngine(Engine):
         if self._load_mark is not None and self.speech is not None and not expired:
             self.speech.drop_since(self._load_mark)
         self._load_mark = None
+        self._take_up_booth()   # (a change that waited for its hole)
 
     def _in_round(self) -> bool:
         load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
@@ -289,7 +291,7 @@ class PairedEngine(Engine):
         self._confirmed = self._last_minimap = None
         if not loaded:
             self.ai.leave()
-        self._take_up_booth()
+            self._take_up_booth()   # (else after the hole bought as it loaded)
         self._recheck.set()   # (the cloud asked again: a plan bought, or a bay switched, since)
         super()._start_round(r)  # begin_round has now resolved the UUID, including a resumed round
         if joined and r.uuid == joined and r.course:   # (the tee's course, should it differ from the load's read)
@@ -393,7 +395,9 @@ class PairedEngine(Engine):
             return False
         if not self._signed_off.is_set():   # (the last round's closer still being written: not the load's round's)
             with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._signed_off.wait(), 30)
+                await asyncio.wait_for(self._signed_off.wait(), SIGN_OFF_WAIT_S)
+            if not self._signed_off.is_set():
+                return False
         if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
             await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
         if gone():
@@ -500,6 +504,8 @@ class PairedEngine(Engine):
                                        and not self.cfg.commentary.enabled else said)
 
     def _mid_hole(self) -> bool:
+        if self._load_hole is not None and self.ai.hole == (self._load_hole[0], 1):   # (bought as it loads)
+            return True
         r = self.round
         if r is not None and r.ended:   # (its closer still to be voiced on the last hole's ticket)
             return self.ai.hole is not None and self.ai.hole[0] == r.uuid

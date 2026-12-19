@@ -1499,6 +1499,35 @@ async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
         booth.store.db.close()
 
 
+async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_last_closer(proxy, monkeypatch):
+    from commentator.engine import paired
+
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        monkeypatch.setattr(paired, "SIGN_OFF_WAIT_S", 0.01)
+        booth._signed_off.clear()   # (the last round's closer still being written, past the wait)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert not proxy.tickets and booth._load_hole is None
+        booth._signed_off.set()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        uuid = proxy.tickets[0]["round_id"]
+        booth._booth_wanted = ("not_in_plan", "Commentary isn't in this plan")   # (the plan changed as it loaded)
+        booth._take_up_booth()
+        await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
+                                                               lie="Tee")))
+        assert booth.round.uuid == uuid and booth._confirmed == (uuid, 1) and booth.ai.hole == (uuid, 1)
+        assert booth.commentary_on and booth._booth_wanted is not None   # (taken up as its hole ends)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_opener_go(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False})
