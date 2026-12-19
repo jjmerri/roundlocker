@@ -433,6 +433,7 @@ def test_start_the_live_stream_starts_obs_when_it_isnt_running(tmp_path, monkeyp
                           home=tmp_path, error=errors.append, notify=notes.append)
     app._start_obs_and_stream = lambda obs: tray.Tray._start_obs_and_stream(app, obs)
     app._live_starting = lambda: tray.Tray._live_starting(app)
+    app._start_stream = lambda obs: tray.Tray._start_stream(app, obs)
     tray.Tray.toggle_live(app)
     assert "Sharing" in errors[0] and not calls       # nowhere for it to go yet
 

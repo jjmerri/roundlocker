@@ -1876,6 +1876,53 @@ def test_cancelling_sign_out_to_let_rounds_send_starts_a_booth_that_had_stopped(
     assert events == ["stop", "start"] and cloud.marker().exists()
 
 
+def test_the_stream_cant_start_between_the_look_and_the_restart_to_switch(tmp_path, monkeypatch):
+    import threading
+
+    from commentator import live_stream, tray
+
+    started, relaunched = [], []
+
+    class Obs:
+        def __init__(self, *a, **kw):
+            pass
+
+        def live(self):
+            return bool(started)
+
+        def start(self):
+            started.append("stream")
+    monkeypatch.setattr(live_stream, "Obs", Obs)
+    monkeypatch.setattr(tray, "relaunch", lambda home, pid: relaunched.append(list(started)))
+    monkeypatch.setattr(tray, "_exit_after", lambda seconds: None)
+    looked, go = threading.Event(), threading.Event()
+    t = _switching_tray()
+
+    def blocker():   # (nothing on as it looks: the stream's started from the menu meanwhile)
+        looked.set()
+        go.wait(5)
+        return None
+    ui = _Ui()
+    t.__dict__.update(info=ui.info, error=ui.error, notify=ui.info, _refresh=lambda: None, quit=lambda: None,
+                      switching=False, home=tmp_path, launch_home=tmp_path, cloud=None, restart_blocker=blocker,
+                      _quit_lock=threading.Lock(), _stop=threading.Event(), _relaunched=False,
+                      _turns=threading.RLock(), _live_starting=lambda: "Starting the live stream.",
+                      cfg=types.SimpleNamespace(live=types.SimpleNamespace(obs_host="h", obs_port=1, local_keep_days=0),
+                                                publish=types.SimpleNamespace(bucket="b")))
+    t._start_stream = lambda obs: tray.Tray._start_stream(t, obs)
+    switch = threading.Thread(target=tray.Tray.finish_switch, args=(t, "Signed in."))
+    switch.start()
+    assert looked.wait(5)
+    stream = threading.Thread(target=tray.Tray.toggle_live, args=(t,))
+    stream.start()
+    stream.join(0.2)
+    go.set()
+    switch.join(5)
+    stream.join(5)
+    assert relaunched == [[]] and not started   # (never two streams: the old one's and the restarted one's)
+    assert tray.STREAM_NOT_STARTED in ui.said
+
+
 def test_a_restart_that_wont_launch_says_so_plainly(tmp_path, monkeypatch):
     import threading
 

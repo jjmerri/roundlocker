@@ -10,6 +10,7 @@ the app, so updating or reinstalling never touches them.
 from __future__ import annotations
 
 import configparser
+import contextlib
 import json
 import logging
 import os
@@ -168,6 +169,7 @@ PAIR_TEXT = ("To sign in, approve this PC on the RoundLocker website while signe
              "The page is open in your browser now; you can also open it on your phone. Check the page shows "
              "this code and this PC's fingerprint, then approve.")
 FINISH_SWITCH = "Restart RoundLocker to finish switching"
+STREAM_NOT_STARTED = "The live stream wasn't started: RoundLocker is restarting."
 # Paired: the tray's "Mute commentary for now", in the booth's logs while it's on (the booth looks for it).
 MUTE_FILE = "commentary-muted"
 # Paired: the menu's word on commentary, by what the booth last heard from the cloud (cloud_booth.COMMENTARY).
@@ -1019,6 +1021,19 @@ class AutoPublisher:
 
 # ---- the tray --------------------------------------------------------------------------------
 
+
+def _taking_turns(app):
+    """Held to start the live stream or a booth, or to decide to restart to switch (from the look at
+    what's running to the restart, or the booth stopped): two streams can never be live at once."""
+    return getattr(app, "_turns", None) or contextlib.nullcontext()
+
+
+def _restarting(app) -> bool:
+    """A restart to switch is under way, or Quit: nothing more's started (held with _taking_turns)."""
+    stop = getattr(app, "_stop", None)
+    return bool(getattr(app, "_relaunched", False) or (stop is not None and stop.is_set()))
+
+
 class Tray:
     def __init__(self, home: Path, cfg, first_run: bool = False, paired=None, launch_home: Path | None = None) -> None:
         from .updater import current_version
@@ -1047,6 +1062,8 @@ class Tray:
         self._quit_lock = threading.Lock()
         self._live_setup = threading.Lock()
         self._cloud_busy = threading.Lock()   # (signing in or out: one at a time)
+        # Starting the stream or a booth, and deciding to restart to switch, take turns (_taking_turns).
+        self._turns = threading.RLock()
         self.switching = False   # paired or unpaired since it started: the switch waits for a restart
         self._relaunched = False
         self.publisher = AutoPublisher(self._publish_command, home, PUBLISH_AFTER_EDIT_S)
@@ -1195,10 +1212,14 @@ class Tray:
         if why := self.reread_env():   # (a booth started now couldn't read it either: keep this one)
             self.info(f"The booth wasn't restarted: {why}")
             return
-        if self.booth.state == "other":
-            for pid in other_booths():
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
-        self.booth.restart()
+        with _taking_turns(self):
+            if _restarting(self):
+                return
+            if self.booth.state == "other":
+                for pid in other_booths():
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                                   creationflags=NO_WINDOW)
+            self.booth.restart()
 
     def restart_if_between_rounds(self) -> bool:
         """The tray's own booth restarted, when it's known to be between rounds and no other booth runs
@@ -1221,8 +1242,8 @@ class Tray:
             self.info(f"The booth wasn't restarted: {why}")
             return False
         booth = self.booth
-        with self._quit_lock, booth._lock:   # (the booth's own: a restart or crash can't swap it meanwhile)
-            if self._stop.is_set() or booth.proc is not proc or booth.state not in ("starting", "running"):
+        with _taking_turns(self), self._quit_lock, booth._lock:   # (the booth's own: a restart or crash can't swap it meanwhile)
+            if _restarting(self) or booth.proc is not proc or booth.state not in ("starting", "running"):
                 return False
             booth.restart()
             return True
@@ -1407,8 +1428,8 @@ class Tray:
                        "(Settings, Sharing), or is kept on this PC (Settings, Video): neither is on.")
             return
         if up is False:
-            obs.start()
-            self.notify(self._live_starting())
+            if self._start_stream(obs):
+                self.notify(self._live_starting())
             return
         threading.Thread(target=self._start_obs_and_stream, args=(obs,), name="live-start", daemon=True).start()
 
@@ -1422,11 +1443,20 @@ class Tray:
             if not live_stream.launch_obs(exe) and not live_stream.obs_running():
                 raise RuntimeError("OBS isn't installed: set up the live stream again (More menu)")
             obs_setup.wait_for(obs, 60)
-            obs.start()
-            self.notify(self._live_starting())
+            if self._start_stream(obs):
+                self.notify(self._live_starting())
         except Exception as e:
             log.exception("Starting the live stream failed")
             self.error(f"That didn't work: {e}\n\nThe details are in logs\\tray-*.log.")
+
+    def _start_stream(self, obs) -> bool:
+        """OBS's output started, unless RoundLocker is restarting to switch (said so). Whether it started."""
+        with _taking_turns(self):
+            if not _restarting(self):
+                obs.start()
+                return True
+        self.notify(STREAM_NOT_STARTED)
+        return False
 
     def _live_starting(self) -> str:
         if self.cfg.publish.bucket:
@@ -1937,25 +1967,32 @@ class Tray:
         Whether it's restarting."""
         self.switching = True
         self._refresh()
-        if why := self.restart_blocker():
+        # (no stream or booth started between the look and the restart: one would still be live after it)
+        with _taking_turns(self):
+            why = self.restart_blocker()
+            failed = False
+            if not why:
+                with self._quit_lock:   # (one restart, and none once Quit has begun)
+                    if self._stop.is_set() or self._relaunched:
+                        return False
+                    log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
+                             "from" if getattr(self, "cloud", None) is not None else "to")
+                    try:
+                        relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+                        self._relaunched = True
+                    except Exception:
+                        log.exception("Restarting RoundLocker to switch failed")
+                        failed = True
+        if why:
             log.info("Not restarting to switch: %s", why)
             self.info(f"{done} RoundLocker has to restart to switch, and it won't while {why}. Once that's "
                       f"over, choose \"{FINISH_SWITCH}\" in the tray menu.".strip())
             return False
-        with self._quit_lock:   # (one restart, and none once Quit has begun)
-            if self._stop.is_set() or self._relaunched:
-                return False
-            log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
-                     "from" if getattr(self, "cloud", None) is not None else "to")
-            try:
-                relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
-            except Exception:
-                log.exception("Restarting RoundLocker to switch failed")
-                self.error(f"{done} RoundLocker couldn't restart itself to switch. Quit RoundLocker from the tray "
-                           "menu, then start it again.".strip())
-                return False
-            self._relaunched = True
-            threading.Thread(target=_exit_after, args=(RESTART_QUIT_S,), name="restart-watchdog", daemon=True).start()
+        if failed:
+            self.error(f"{done} RoundLocker couldn't restart itself to switch. Quit RoundLocker from the tray "
+                       "menu, then start it again.".strip())
+            return False
+        threading.Thread(target=_exit_after, args=(RESTART_QUIT_S,), name="restart-watchdog", daemon=True).start()
         if done:
             self.notify(f"{done} RoundLocker is restarting.")
         self.quit()
@@ -2004,28 +2041,34 @@ class Tray:
 
         if self.ui is None or not self.ui.ask(SIGN_OUT_ASK):
             return False
-        if why := self.restart_blocker():
-            self.info(f"You can't sign out while {why}: RoundLocker has to restart to switch. Try again once "
-                      "that's over.")
-            return False
         booth = self.booth
-        proc, force, out = booth.proc, False, False
+        proc, force, out, stuck = booth.proc, False, False, False
         said: list[str] = []
 
         def say(text: str) -> None:
             log.info("Sign-out: %s", text)
             said.append(text)
         try:
-            with self._quit_lock:
-                if self._stop.is_set():
-                    return False
-                try:
-                    booth.stop()
-                except Exception:
-                    log.exception("Stopping the booth to sign out failed")
-                    self.info("Not signed out: RoundLocker's booth didn't close. Nothing was changed; try again in "
-                              "a minute.")
-                    return False
+            with _taking_turns(self):   # (nothing started between the look and the booth stopped)
+                if why := self.restart_blocker():
+                    out = True   # (nothing stopped: nothing to start again)
+                else:
+                    with self._quit_lock:
+                        if self._stop.is_set():
+                            return False
+                        try:
+                            booth.stop()
+                        except Exception:
+                            log.exception("Stopping the booth to sign out failed")
+                            stuck = True
+            if why:
+                self.info(f"You can't sign out while {why}: RoundLocker has to restart to switch. Try again once "
+                          "that's over.")
+                return False
+            if stuck:
+                self.info("Not signed out: RoundLocker's booth didn't close. Nothing was changed; try again in "
+                          "a minute.")
+                return False
             while not out:
                 try:
                     cloud.unpair(self.cloud, cloud.store(), force, say=say, held=("tray",), wait=UNPAIR_WAIT_S)
@@ -2068,8 +2111,8 @@ class Tray:
             return
         stuck = proc is not None and proc is not now and proc.poll() is None
         outside = False if stuck else self.outside_booth()   # (slow: not under the Quit lock)
-        with self._quit_lock:
-            if self._stop.is_set() or (now := booth.proc) is not None and now.poll() is None:
+        with _taking_turns(self), self._quit_lock:
+            if _restarting(self) or (now := booth.proc) is not None and now.poll() is None:
                 return
             if stuck:
                 with booth._lock:   # (it wouldn't stop: watched again, not started twice)
