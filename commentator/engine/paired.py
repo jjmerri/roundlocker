@@ -57,6 +57,7 @@ class PairedEngine(Engine):
         self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
         self._load_asking: tuple | None = None   # (the load whose hole 1 is being asked for)
         self._tee_shot: int | None = None   # (the shot the round's start was read at: past 1, the drive's gone)
+        self._load_unfit = False   # (the tee set the load's prepared opener aside)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
@@ -283,7 +284,7 @@ class PairedEngine(Engine):
             return {}, ""
 
     async def _handle_round_start(self, event):
-        self._tee_shot = event.hud.shot_number
+        self._tee_shot, self._load_unfit = event.hud.shot_number, False
         try:
             await super()._handle_round_start(event)
         finally:
@@ -300,8 +301,9 @@ class PairedEngine(Engine):
             # The tee joins the round its load began: its record, its hole 1 and its opener.
             joined, self._load_hole = loaded[0], None
             r.uuid = joined
-            if (self._load_mark is not None and self.speech is not None and r.course and loaded[1]
-                    and (not self._same_course(loaded[1], r.course) or self._other_course(loaded[1], r.course))):
+            if self._load_mark is not None and self.speech is not None and (self._load_unfit or (
+                    r.course and loaded[1]
+                    and (not self._same_course(loaded[1], r.course) or self._other_course(loaded[1], r.course)))):
                 self.speech.drop_since(self._load_mark)   # (an opener for the course read at the load, still to play)
             self._load_mark = None
             if not self.store.records.known(joined):   # (its hole 1's answer lost: a new round all the same)
@@ -337,12 +339,12 @@ class PairedEngine(Engine):
             self._confirm(r)
 
     def _pending_mismatch(self, p, is_league, course, names):
-        if why := super()._pending_mismatch(p, is_league, course, names):
-            return why
+        why = super()._pending_mismatch(p, is_league, course, names)
         tee = self._roster_key(names)
-        if p.roster_key and not tee <= p.roster_key:   # (a guest the load didn't have: its hole's for others)
-            return f"tee reads {sorted(tee - p.roster_key)}, not on the load's roster {sorted(p.roster_key)}"
-        return None
+        if not why and p.roster_key and not tee <= p.roster_key:   # (a guest the load didn't have)
+            why = f"tee reads {sorted(tee - p.roster_key)}, not on the load's roster {sorted(p.roster_key)}"
+        self._load_unfit = bool(why)   # (its opener, still to play, isn't this tee's)
+        return why
 
     def _players_changed(self, r):
         super()._players_changed(r)

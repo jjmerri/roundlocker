@@ -1624,7 +1624,7 @@ async def test_a_load_joined_after_its_drive_says_the_next_setup_and_opens_after
         booth.store.db.close()
 
 
-async def test_a_load_joined_by_other_guests_is_the_tees_players_round(proxy):
+async def test_a_load_joined_by_other_guests_is_the_tees_players_round(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
@@ -1633,12 +1633,14 @@ async def test_a_load_joined_by_other_guests_is_the_tees_players_round(proxy):
         await booth._connect_booth()
         await booth._prepare_speculative_round("Wynn", ["Zed Guest"], slot_names=["Zed Guest"])
         await finish_background(booth)
-        loaded = booth._load_hole[0]
+        loaded, mark, dropped = booth._load_hole[0], booth._load_mark, []
+        monkeypatch.setattr(booth.speech, "drop_since", dropped.append)
         await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Yan Visitor", shot_number=1,
                                                                course="Wynn", lie="Tee")))
         await finish_background(booth)
         r = booth.round
         assert r.uuid == loaded and list(r.roster) == ["Yan Visitor"] and booth._people(r) == 1
+        assert dropped == [mark] and mark is not None   # (its opener for Zed not still to play)
     finally:
         await booth.ai.close()
         booth.store.db.close()
