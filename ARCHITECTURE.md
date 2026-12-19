@@ -177,8 +177,8 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   (`cloud._forget_earlier`). The tray signs in (`cloud.sign_in`) and out (`cloud.unpair`, holding its
   own lifecycle lock) and restarts itself to switch (`tray.relaunch`, the environment it started
   with), never during a round or with the stream on (`tray.Tray.restart_blocker`). That look and
-  the restart (or, signing out, the booth stopped) take turns with starting the stream or a booth
-  (`tray._taking_turns`), so two streams are never live at once.
+  the restart (or, signing out, the booth stopped) take turns with starting the stream or a booth,
+  Quit and an update's install (`tray._taking_turns`), so two streams are never live at once.
   Paired, the booth also keeps its tenant's leagues in the profile (`cloud_leagues.py`,
   `logs/leagues/`): each active league's setup and pack (its handicaps, stroke indexes, who has
   played each week, this bay's rounds with the server's word on each, and the talk facts), fetched
