@@ -42,13 +42,16 @@ def _overlay_wanted(cfg: Config) -> bool:
     return cfg.overlay.enabled and cfg.source.type != "replay"
 
 
-async def _open_paired_engine(cfg: Config):
+async def _open_paired_engine(cfg: Config, quiet: bool = False):
+    """`quiet`: run --no-commentary, which the website's booth settings don't turn back on."""
     from . import cloud, cloud_booth
     from .cloud_ai import CloudAI, Quiet
     from .store import SeasonCopyFailed
 
     if cfg.source.type == "replay":
         return _build_recording_engine(cfg, unavailable="Cloud allowances are for live holes, not replays")
+    if quiet and not _overlay_wanted(cfg):
+        return _build_recording_engine(cfg)
     # (built with commentary off on the website too: turned on there, it's taken up without a restart)
     try:
         ai = CloudAI(cloud.startup)
@@ -303,13 +306,13 @@ async def cmd_run(cfg: Config, args) -> None:
 
         perf_log.start(cfg.log_dir)
     try:
-        await _run_booth(cfg)
+        await _run_booth(cfg, quiet=args.no_commentary)
     finally:
         if cfg.perf_log:
             perf_log.stop()   # writes what's queued: the last round's end
 
 
-async def _run_booth(cfg: Config) -> None:
+async def _run_booth(cfg: Config, quiet: bool = False) -> None:
     bid = build_id()
     logging.getLogger("commentator").info("Booth build: %s", bid)
     from .config import BOOTH_STOP_CODE, BOOTH_STOPPED
@@ -318,7 +321,7 @@ async def _run_booth(cfg: Config) -> None:
 
     tidy(cfg)   # (paired: the profile's old logs go; self-hosted or replaying, nothing)
     try:
-        engine = await _open_paired_engine(cfg) if cfg.llm.live.provider == "shotcast" else _build_engine(cfg)
+        engine = await _open_paired_engine(cfg, quiet) if cfg.llm.live.provider == "shotcast" else _build_engine(cfg)
     except SeasonCopyFailed as e:
         _booth_says(f"The booth didn't start: {e}", BOOTH_STOPPED)
         sys.exit(BOOTH_STOP_CODE)

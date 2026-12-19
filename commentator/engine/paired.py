@@ -407,6 +407,7 @@ class PairedEngine(Engine):
             await self.ai.admit()
         finally:
             self._load_asking = False
+            self._take_up_booth()   # (a change held as it was asked: now, unless it's bought)
         if self._load_hole is not load:   # (backed out of, or the tee came, as it was asked)
             if self.ai.hole == key and (self.round is None or self.round.ended):
                 self.ai.leave()

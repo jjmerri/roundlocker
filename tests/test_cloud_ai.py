@@ -1195,6 +1195,18 @@ async def test_a_booth_the_website_turned_off_tells_the_tray_so_and_takes_it_up_
         booth.store.db.close()
 
 
+async def test_run_no_commentary_on_a_paired_pc_records_only(proxy):
+    from commentator.engine.paired import PairedEngine
+
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False}, overlay={"enabled": False})
+    cfg.commentary.enabled = False   # (run --no-commentary)
+    engine = await _open_paired_engine(cfg, quiet=True)
+    try:
+        assert not isinstance(engine, PairedEngine) and not engine.commentary_on and not proxy.requests
+    finally:
+        engine.store.db.close()
+
+
 async def test_an_off_on_the_last_hole_waits_for_the_closer(proxy):
     booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
                                                      commentary={"opener": False}))
@@ -1554,13 +1566,19 @@ async def test_a_load_not_admitted_holds_back_no_change_of_plan_and_ends_on_its_
     try:
         await booth._connect_booth()
         proxy.admissions = [httpx.Response(503, json={}), httpx.Response(503, json={})]
+        admit = booth.ai.admit
+
+        async def revoked():   # (the plan changed as hole 1 was asked for)
+            booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+            assert booth.commentary_on
+            await admit()
+        booth.ai.admit = revoked
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
         await finish_background(booth)
         assert booth._load_hole is not None and not booth.ai.ticket and not booth._mid_hole()
+        assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "not_in_plan"
         await asyncio.sleep(0.1)
         assert booth._load_hole is None and booth.ai.hole is None   # (no tee came for it)
-        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
-        assert not booth.commentary_on
     finally:
         await booth.ai.close()
         booth.store.db.close()
