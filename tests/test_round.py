@@ -2521,11 +2521,14 @@ async def test_the_course_select_screen_reads_the_bookings_before_setup(tmp_path
             fetched.append(why)
 
     e.bookings = FakeBookings()
+    shown = []
+    e._setup_shown = lambda: shown.append(e.screen.i)   # (paired: a load backed out of let go)
     reads = [{"course_select": "SELECT COURSE"}] * 3 + [_players_tab("Pebble Beach", {1: "MikeD"})] * 3
     # Until every frame has been read (and the last re-read), however slow the machine.
     await _run_setup_watch(e, reads, until=lambda p: e.screen.i > len(reads) + 2, polls=1000)
     # Fetched once at course select; the setup screen right after counts that read as fresh.
     assert fetched == ["course select"]
+    assert len(shown) == 2 and shown[0] < 3 < shown[1]   # (arriving at the course list, then the setup screen)
 
 
 async def test_the_setup_screen_is_not_read_on_the_range(tmp_path):

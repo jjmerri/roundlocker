@@ -1464,10 +1464,11 @@ async def test_a_load_set_aside_at_the_tee_for_another_course_keeps_its_opener(p
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
         loaded = booth._pending_opening.round.uuid
         said = [i for (i,) in booth.store.db.execute("SELECT id FROM lines WHERE kind = 'opener'")]
-        booth._pending_opening = None
+        booth._pending_opening, dropped, mark = None, [], booth._load_mark
+        booth.speech.drop_since = dropped.append
         await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Pebble Beach",
                                                                lie="Tee")))
-        assert booth.round.uuid != loaded and said
+        assert booth.round.uuid != loaded and said and dropped == [mark] and mark is not None
         assert not booth.store.db.execute(f"SELECT 1 FROM lines WHERE record_uuid = ? AND id IN ({','.join('?' * len(said))})",
                                           (booth.round.uuid, *said)).fetchone()
     finally:
@@ -1504,11 +1505,11 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         await booth._finish_voice(booth.round)   # (the last round's closer done: the new hole 1 stays)
         assert booth.ai.hole == (bought, 1)
         said = [i for (i,) in booth.store.db.execute("SELECT id FROM lines WHERE kind = 'opener'")]
-        dropped = []
+        dropped, mark = [], booth._load_mark
         monkeypatch.setattr(booth.speech, "drop_since", dropped.append)
         booth._setup_shown()   # (backed out of that load)
         assert booth.ai.hole is None and booth._load_hole is None
-        assert dropped == [booth._load_mark] and dropped[0] is not None   # (its opener not still to play)
+        assert dropped == [mark] and mark is not None   # (its opener not still to play)
         booth._pending_opening = None
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         assert booth.round.uuid != bought and said

@@ -248,6 +248,7 @@ class SetupWatchMixin:
                 self._fetch_bookings("course select", fresh_within=BOOKINGS_FRESH_SECONDS)
                 if not self._on_course_list:
                     self._sync_leagues("course list")   # (paired: on arriving at it)
+                    self._setup_shown()   # (a load before it backed out of)
             self._on_course_list = on_list
             last_play, seen_play = seen_play, play_course
             if held:
@@ -735,7 +736,7 @@ class SetupWatchMixin:
                      "league" if is_league else "practice", r.course, sorted(players), len(lines))
 
     def _setup_shown(self) -> None:
-        """The setup screen is up (again: a load before it was backed out of)."""
+        """The setup screen or course list is up (again: a load before it was backed out of)."""
 
     async def _opening_ready(self, r: Round) -> bool:
         """Whether the opener for a round built off the setup screen can be written (paired: its hole 1 bought)."""

@@ -214,9 +214,19 @@ class PairedEngine(Engine):
             if self.ai.hole == (self._load_hole[0], 1) and (self.round is None or self.round.ended):
                 self.ai.leave()
             self._load_hole = None
-            self.store.set_aside_said()   # (its opener isn't the next round's, nor still to play)
-            if self._load_mark is not None and self.speech is not None:
-                self.speech.drop_since(self._load_mark)
+            self._drop_load_opener()
+            p = self._pending_opening
+            if p is not None and p.aired:   # (nor the opener the next round had)
+                self._opener_gen += 1
+                self._pending_opening, self._opener_prepared_for = None, frozenset()
+
+    def _drop_load_opener(self) -> None:
+        """A load's opener, the load backed out of or another course at the tee: not the next round's,
+        nor still to play."""
+        self.store.set_aside_said()
+        if self._load_mark is not None and self.speech is not None:
+            self.speech.drop_since(self._load_mark)
+        self._load_mark = None
 
     def _in_round(self) -> bool:
         load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
@@ -254,10 +264,12 @@ class PairedEngine(Engine):
             # The load's round set aside at the tee, the same course (or one unread): its hole 1 isn't
             # bought twice (nor once more after an admission whose answer was lost: the cloud knows it
             # by this UUID), nor its record taken for a stopped booth's round continued.
-            r.uuid, r.fresh_start = loaded[0], True
+            r.uuid, r.fresh_start, self._load_mark = loaded[0], True, None
         else:
-            if loaded:   # (another course, or a load long gone: its opener isn't this round's)
-                self.store.set_aside_said()
+            if loaded:   # (another course, or a load long gone: what's said since isn't its opener)
+                if time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds:
+                    self._load_mark = None
+                self._drop_load_opener()
             loaded = None
         loaded = loaded if loaded and self.ai.hole == (loaded[0], 1) and self.ai.ticket else None
         self._confirmed = self._last_minimap = None
@@ -347,7 +359,7 @@ class PairedEngine(Engine):
             if self.round is not None and not self.round.ended or not self.commentary_on:
                 return False   # (the tee came while it played)
         key = (r.uuid, 1)
-        self._load_hole = (r.uuid, r.course, time.monotonic())
+        self._load_hole, self._load_mark = (r.uuid, r.course, time.monotonic()), None
         self.ai.in_play = lambda hole: hole == key and self._load_hole is not None and self._load_hole[0] == r.uuid
         self.ai.select(*key, people)
         await self.ai.admit()
