@@ -18,6 +18,7 @@ from ..speech import SpeechQueue
 
 NO_BOOTH_S = 60      # no commentary for this bay: how often the cloud is asked again (and as each round starts)
 WHY_S = 300          # ...and how often why (a pass's refusal: the plan, or a venue's bay switched off)
+ON_RECHECK_S = 300   # commentary on: how often the cloud is asked whether it still is (and as each round starts)
 MUTE_POLL_S = 1.0    # how often the tray's "Mute commentary for now" file is looked for
 
 
@@ -94,6 +95,7 @@ class PairedEngine(Engine):
     def _settings_changed(self, sections, changed, old):
         enforce_stream(self.cfg)
         super()._settings_changed(sections, changed, old)
+        self._tell_tray()
 
     async def _complete(self, kind, llm, *args, **kwargs) -> str:
         if self.ai.suppressed(llm.role):
@@ -235,7 +237,6 @@ class PairedEngine(Engine):
 
     def set_commentary(self, on: bool) -> None:
         self._want_air = on
-        self._tell_tray()
         if not self.ai.ready:
             return
         on = on and not self._muted
@@ -274,6 +275,7 @@ class PairedEngine(Engine):
         sleep = sleep or self._wait_recheck
         delay = 1
         while not self.ai.stopped:
+            self._recheck.clear()   # (a round starting while this is asked: asked again)
             try:
                 await self.ai.sync()
             except Quiet as exc:
@@ -302,7 +304,6 @@ class PairedEngine(Engine):
         return "unavailable" if self._why[0] == "suspended" else self._why[0]
 
     async def _wait_recheck(self, delay: float) -> None:
-        self._recheck.clear()
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._recheck.wait(), delay)
 
@@ -324,9 +325,9 @@ class PairedEngine(Engine):
         self._take_up_booth(now=not on and (was is None or self.commentary_unavailable is not None))
 
     def _tell_tray(self) -> None:
-        if self._booth is not None:
-            cloud_booth.set_commentary(self.cfg.log_dir,
-                                       "off_web" if self._booth == "on" and not self._want_air else self._booth)
+        if self._booth is not None:   # (off_web: the website's booth settings, not a mute or the overlay)
+            cloud_booth.set_commentary(self.cfg.log_dir, "off_web" if self._booth == "on"
+                                       and not self.cfg.commentary.enabled else self._booth)
 
     def _mid_hole(self) -> bool:
         r = self.round
@@ -353,10 +354,9 @@ class PairedEngine(Engine):
     async def _monitor_booth(self):
         await self._connect_booth()
         while not self.ai.stopped:
-            self._recheck.clear()
             waits = [asyncio.ensure_future(self._recheck.wait()), asyncio.ensure_future(self.ai.suspended.wait())]
             try:
-                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait(waits, timeout=ON_RECHECK_S, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 for w in waits:
                     w.cancel()

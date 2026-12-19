@@ -151,7 +151,8 @@ requires more than a minute's wait, the tray explains why the booth is quiet. A 
 limit drops only the affected call. Shots still record.
 
 If the PC can't check the booth at startup, it records and retries in the background. An account
-without a booth is checked again about every minute and at each round start; commentary starts or
+without a booth is checked again about every minute and at each round start (one with a booth every
+five minutes and at each round start); commentary starts or
 stops between holes (never mid-hole) without a restart, and the log says "Commentary now available"
 or "Commentary stopped" with the reason. The plan decides: config.yaml's `commentary.enabled` doesn't
 count while paired (the website's booth settings can still turn it off), and the tray's **Mute

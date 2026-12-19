@@ -1162,7 +1162,10 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         booth._confirm(r)
         assert booth.commentary_on and not booth.speech.muted and booth.commentary_unavailable is None
         assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
-        booth.set_commentary(False)   # (the website's booth settings, taken up between rounds)
+        booth.set_commentary(False)   # (the overlay clicked off: not the website's say)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
+        booth.cfg.commentary.enabled = False   # (the website's booth settings, taken up between rounds)
+        booth._settings_changed({"commentary"}, {"commentary.enabled": False}, {"commentary.enabled": True})
         assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
         await finish_background(booth)
     finally:
@@ -1198,6 +1201,47 @@ async def test_a_round_start_asks_the_cloud_again(proxy):
     finally:
         monitor.cancel()
         await asyncio.gather(monitor, return_exceptions=True)
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_commentary_on_is_asked_about_again_and_a_round_start_mid_ask_isnt_lost(proxy, monkeypatch):
+    from commentator.engine import paired
+
+    monkeypatch.setattr(paired, "ON_RECHECK_S", 0.05)
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    try:
+        await booth._connect_booth()
+        proxy.sync_responses.append(httpx.Response(200, json={"booth": None}))
+        monitor = asyncio.create_task(booth._monitor_booth())
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if booth._booth == "not_in_plan":
+                break
+        assert booth._booth == "not_in_plan"   # (no round start: asked again on its own)
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+
+        waited = []
+        real_sync = booth.ai.sync
+
+        async def sync():
+            try:
+                await real_sync()
+            finally:
+                booth._recheck.set()   # (a round started while the cloud was asked)
+        monkeypatch.setattr(booth.ai, "sync", sync)
+        proxy.sync_responses.append(httpx.Response(200, json={"booth": None}))
+        connect = asyncio.create_task(booth._connect_booth(sleep=None))
+        orig_wait = booth._wait_recheck
+
+        async def wait(delay):
+            waited.append(booth._recheck.is_set())
+            await orig_wait(delay)
+        booth._wait_recheck = wait
+        await asyncio.wait_for(connect, 5)
+        assert waited and waited[0] and booth._booth == "on"
+    finally:
         await booth.ai.close()
         booth.store.db.close()
 
