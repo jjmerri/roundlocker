@@ -1618,7 +1618,7 @@ def test_the_first_starts_choice_is_asked_for_an_empty_home_given_with_home_what
     assert len(asked) == 1
 
 
-@pytest.mark.parametrize("pick", [None, "self", "cloud"])
+@pytest.mark.parametrize("pick", [None, "self", "cloud", "self, paired meanwhile from a command window"])
 def test_the_first_starts_choice_quits_starts_self_hosted_or_starts_paired(tmp_path, api, monkeypatch, pick):
     from commentator import tray, tray_ui
 
@@ -1629,9 +1629,9 @@ def test_the_first_starts_choice_quits_starts_self_hosted_or_starts_paired(tmp_p
 
     def choose(ui, config):
         made.append(config)
-        if pick == "cloud":
+        if pick != "self" and pick is not None:
             paired(api)
-        return pick
+        return "self" if pick and pick.startswith("self") else pick
     monkeypatch.setattr(tray, "choose_mode", choose)
     monkeypatch.setattr(tray, "Tray", lambda home, cfg, **kw: types.SimpleNamespace(
         run=lambda: made.append((home, kw.get("paired")))))

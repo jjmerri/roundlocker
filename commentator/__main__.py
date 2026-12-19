@@ -1104,14 +1104,14 @@ def _choose_mode(args):
     mode = tray.choose_mode(ui, home / "config.yaml")
     if mode is None:
         return None
-    if mode == "self":
-        return None, ui
-    try:
+    try:   # (self-hosted too: paired meanwhile from a command window, it starts as that pairing)
         prof = cloud.locate()
         cloud.check_expected(prof)
     except cloud.CloudError as e:
         tray.fatal(str(e))
         sys.exit(str(e))
+    if mode == "self" and prof is not None:
+        appdir.notes.append("Self-hosted chosen, but this PC was paired with RoundLocker Cloud meanwhile: started paired")
     return prof, ui
 
 
