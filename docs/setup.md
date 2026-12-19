@@ -42,14 +42,16 @@ code, run it from a clone:
    Pairing does not change the self-hosted configuration.
 
    To pair, choose **Sign in to RoundLocker Cloud...** in the tray (a fresh install asks first
-   whether to use RoundLocker Cloud or this PC only). It shows a code and this PC's fingerprint and
+   whether to use RoundLocker Cloud or run self-hosted). It shows a code and this PC's fingerprint and
    opens the site, where the account's owner approves the PC. **Sign out of RoundLocker Cloud...**
    removes the PC from the account; it offers **Sign out anyway** when rounds aren't uploaded yet or
    the site can't confirm. Either way RoundLocker restarts itself to switch, but not during a round
    or while the live stream is on: then the tray menu shows **Restart RoundLocker to finish
    switching** for later. From the command line, `python -m commentator.cloud pair --api
    https://app.roundlocker.com` and `python -m commentator.cloud unpair [--force]` do the same and
-   take effect when RoundLocker next starts.
+   take effect when RoundLocker next starts. To try the first-start question without touching an
+   existing setup, start the tray with `--home` naming an empty folder; signing in there still pairs
+   the whole PC (the pairing is kept in RoundLocker's own app folder, not the home).
 
 Your `config.yaml`, `.env`, `data/league.json` and `logs/` are gitignored, so `git pull` updates
 the code without touching your league or settings. When a pull changes `pyproject.toml` (new
