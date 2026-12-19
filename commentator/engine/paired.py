@@ -210,7 +210,9 @@ class PairedEngine(Engine):
             self._air_lines("opener", lines)
 
     def _setup_shown(self) -> None:
-        self._opener_gen += 1   # (a load backed out of: what's still being bought and written for it stops)
+        # (a load backed out of: what's still being bought and written for it stops, nor are its players the next tee's)
+        self._opener_gen += 1
+        self._played_setup = None
         if self._load_hole is not None:
             self._end_load("back on the setup screen")
 
@@ -266,8 +268,14 @@ class PairedEngine(Engine):
             loaded = None
         elif loaded:
             # The tee joins the round its load began: its record, its hole 1 and its opener.
-            joined, self._load_hole, self._load_mark = loaded[0], None, None
+            joined, self._load_hole = loaded[0], None
             r.uuid = joined
+            if (self._load_mark is not None and self.speech is not None and r.course and loaded[1]
+                    and (not self._same_course(loaded[1], r.course) or self._other_course(loaded[1], r.course))):
+                self.speech.drop_since(self._load_mark)   # (an opener for the course read at the load, still to play)
+            self._load_mark = None
+            if not self.store.records.known(joined):   # (its hole 1's answer lost: a new round all the same)
+                self._begin_loaded(joined, r)
             p = self._pending_opening
             if p is None or p.round is not r:   # (a join: the load's opener, written or still being, isn't aired now)
                 self._opener_gen += 1
@@ -386,17 +394,26 @@ class PairedEngine(Engine):
                 self.ai.leave()
             return False
         if self.ai.hole == key and self.ai.ticket and not self.ai.suppressed("opener"):
-            if self.store.roll_session_if_idle():
-                log.info("Booth idle for hours: the round loading on %s starts a new session (%s)",
-                         r.course, self.store.session_id)
-                self.state.shots.clear()
             # The round's record begins with its load: what's said over it is the round's, as it's said.
-            self.store.begin_round(r.uuid, course=r.course, players=dict(r.roster), seats=r.slot_names, fresh=True)
+            self._begin_loaded(r.uuid, r)
+            asyncio.get_running_loop().call_later(self.cfg.commentary.preround_ttl_seconds, self._load_expired, load)
             self._load_mark = self.speech.exchange_mark() if self.speech is not None else None
             log.info("Hole 1 admitted as %s loads (%d player(s)): the opener airs over the load", r.course, people)
             return True
         log.info("Hole 1 not admitted as %s loads; the opener waits for the first drive", r.course)
         return False
+
+    def _begin_loaded(self, uuid: str, r: Round) -> None:
+        """The record of a round started from GSPro's setup: a new round, never a stopped booth's continued."""
+        if self.store.roll_session_if_idle():
+            log.info("Booth idle for hours: the round loading on %s starts a new session (%s)", r.course,
+                     self.store.session_id)
+            self.state.shots.clear()
+        self.store.begin_round(uuid, course=r.course, players=dict(r.roster), seats=r.slot_names, fresh=True)
+
+    def _load_expired(self, load: tuple[str, str | None, float]) -> None:
+        if self._load_hole is load and (self.round is None or self.round.ended):
+            self._end_load("no tee for it", expired=True)
 
     async def _connect_booth(self, sleep=None, recheck: bool = False):
         """Until the cloud says this bay has commentary: asked again every NO_BOOTH_S while it has

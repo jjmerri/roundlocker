@@ -1424,6 +1424,8 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         assert [x for (x,) in said] == ["in_progress"]   # (the round's record begun with its load, its opener in it)
         if set_aside:   # (the tee didn't match the prepared round, nor maybe its course: it joins the load's all the same)
             booth._pending_opening = None
+        dropped = []
+        monkeypatch.setattr(booth.speech, "drop_since", dropped.append)
         hud = Hud(player_text="Ann", shot_number=1, course=tee_course, lie="Tee")
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         await finish_background(booth)
@@ -1432,6 +1434,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
                                       (uuid,)).fetchone()[0] >= 1
         assert booth.store.db.execute("SELECT course FROM round_records WHERE uuid = ?",
                                       (uuid,)).fetchone()[0] == (tee_course or "Wynn")   # (the tee's, when read)
+        assert bool(dropped) == (tee_course == "Pebble Beach")   # (its opener for Wynn not still to play)
         assert [t["round_id"] for t in proxy.tickets] == [uuid] * len(proxy.tickets)
         assert len([req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]) == 1
     finally:
@@ -1490,12 +1493,17 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
     hud = Hud(player_text="Ann", shot_number=1, course="Wynn", lie="Tee")
     try:
         await booth._connect_booth()
+        db = booth.store.db   # (a round a stopped booth left, Ann's on Wynn: the load's is another all the same)
+        db.execute("INSERT INTO round_records (uuid, kind, course, started_at, state, assigned)"
+                   " VALUES ('left', 'round', 'Wynn', ?, 'in_progress', 'live')", (time.time(),))
+        booth.store.records.sync("left", {"Ann": None}, None)
         proxy.admissions = [httpx.Response(503, json={}), httpx.Response(503, json={})]
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
         await finish_background(booth)
         assert booth._pending_opening is None and len(proxy.tickets) >= 1
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         assert booth.round.uuid == proxy.tickets[0]["round_id"]   # (the cloud may have it: asked again by it)
+        assert db.execute("SELECT state FROM round_records WHERE uuid = 'left'").fetchone()[0] == "abandoned"
         await booth.handle_shot(credited(booth, 1, strokes=1))
         await finish_background(booth)
         assert {t["round_id"] for t in proxy.tickets} == {booth.round.uuid}
@@ -1569,9 +1577,18 @@ async def test_a_load_backed_out_of_while_its_opener_is_written_airs_none_of_it(
             booth._setup_shown()
         monkeypatch.setattr(booth, "_leagues_ready", backed_out)
         n = len(proxy.tickets)
+        booth._played_setup = ("Wynn", ["Ann", "Bo"], ["Ann", "Bo"], time.monotonic())
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
         await finish_background(booth)
-        assert len(proxy.tickets) == n and not aired and booth._load_hole is None
+        assert len(proxy.tickets) == n and not aired and booth._load_hole is None and booth._played_setup is None
+        monkeypatch.setattr(booth, "_leagues_ready", leagues)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        uuid = proxy.tickets[-1]["round_id"]
+        assert aired and booth.ai.hole == (uuid, 1)
+        booth._load_expired(booth._load_hole)   # (no tee for it: GSPro closed on the load)
+        assert booth.ai.hole is None and booth._load_hole is None and booth.store.db.execute(
+            "SELECT state FROM round_records WHERE uuid = ?", (uuid,)).fetchone()[0] == "abandoned"
     finally:
         await booth.ai.close()
         booth.store.db.close()
