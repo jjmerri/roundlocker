@@ -309,6 +309,23 @@ class ShotEditsMixin:
         self.db.commit()
         return lie
 
+    def restore_lie_after(self, shot_id: int, lie: str | None) -> str | None:
+        """A shot's lie at rest put back as it was before set_lie_after (a lie GSPro's round file set stays).
+        The lie the shot has now."""
+        tr = self._track(shot_id)
+        if tr is not None and tr["lie_after"]:
+            return tr["lie_after"]
+        self.db.execute("UPDATE shots SET lie_after = ? WHERE id = ?", (lie, shot_id))
+        self.db.commit()
+        return lie
+
+    def restore_finish_yards(self, shot_id: int, yards: float | None) -> None:
+        """A shot's finishing distance put back as it was before set_shot_result (GSPro's round file's stays)."""
+        if not self._tracked_finish(shot_id):
+            self.db.execute("UPDATE shots SET finish_yards = ? WHERE id = ? AND outcome IS NOT 'holed'",
+                            (yards, shot_id))
+            self.db.commit()
+
     def _tracked_finish(self, shot_id: int | None) -> bool:
         """GSPro's round file set the shot's finish, so the booth's own reading of it stands aside."""
         tr = self._track(shot_id)

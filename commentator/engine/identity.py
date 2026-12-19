@@ -778,12 +778,12 @@ class IdentityMixin:
         to a player (idx None) - don't fall through to wet(None), which would borrow the active player's
         wet state and mis-credit the splash to the wrong player. `since` (a monotonic time) gates the
         in-flight tease to a splash seen after this shot's impact, so a stale earlier one can't fire it.
-        `fire` (GSPro's log's, once known) is the shot's own: an online player's has its splash on it.
-        Without one, an online player's ball in play is the shot's."""
+        `fire` (GSPro's log's, once known) is the shot's own: an online player's has its splash on it
+        (stamped only while its ball was in play, so never a stale one, even from before the booth took
+        its impact). Without one, an online player's ball in play is the shot's."""
         gs = getattr(self, "gspro", None)
         if gs is not None and gs.fire_info(fire).get("remote"):   # (this shot's own fire: an online player's)
-            at = gs.fire_info(fire).get("wet_at")
-            return at is not None and (since is None or at >= since)
+            return gs.fire_info(fire).get("wet_at") is not None
         if gs is not None and fire is None and (online := gs.remote_wet(since)) is not None:
             return online   # (an online player's ball: their splash, whatever they're named here)
         idx = self._gspro_idx(player)

@@ -172,3 +172,54 @@ class ConnectorWithLogFallback(ShotSource):
         finally:
             for t in tasks:
                 t.cancel()
+
+
+class MonitorWithOnlineShots(ShotSource):
+    """A feed of this PC's monitor alone (the Open Connect sniffer) with online players' shots from
+    GSPro's log beside it: their PCs send them to GSPro, never through this PC's monitor connection, so
+    the two never carry the same shot. (No `gspro_log` attribute: GSPro's round file isn't watched for
+    the monitor's shots, as without the online feed.)"""
+
+    def __init__(self, monitor, online) -> None:
+        self.monitor = monitor
+        self.online = online
+
+    async def events(self) -> AsyncIterator[ShotEvent | HoleChangeEvent]:
+        """The monitor's feed is the booth's, as without the online one: its failure or end is the
+        stream's. The online feed's failure is only logged."""
+        queue: asyncio.Queue = asyncio.Queue()
+        _END = object()
+
+        async def pump_monitor() -> None:
+            try:
+                async for ev in self.monitor.events():
+                    await queue.put(ev)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                await queue.put(e)
+                return
+            await queue.put(_END)
+
+        async def pump_online() -> None:
+            try:
+                async for ev in self.online.events():
+                    await queue.put(ev)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("The online players' shot feed failed")
+
+        tasks = [asyncio.create_task(pump_monitor(), name="feed-monitor"),
+                 asyncio.create_task(pump_online(), name="feed-online")]
+        try:
+            while True:
+                ev = await queue.get()
+                if ev is _END:
+                    return
+                if isinstance(ev, Exception):
+                    raise ev
+                yield ev
+        finally:
+            for t in tasks:
+                t.cancel()

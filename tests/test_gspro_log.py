@@ -212,6 +212,16 @@ def test_a_gspro_restart_after_the_booth_joined_its_round_starts_the_next_round_
     assert not f.state.sgt and f.state.round_ends == 1 and f.state.end_by_restart
 
 
+
+def test_a_booth_started_mid_round_knows_its_handicap_scoring(tmp_path):
+    p = tmp_path / "Player.log"
+    p.write_text("Loading Course file C:/Courses/a_gsp/a_gsp.gkd\nLoading course A\n * Shot Fired! *\n"
+                 "ActivePlayer: 0  currentHole: 0  strokes: 4  Previous Score: 0\n"
+                 "HCP: 1 stroke adjusted\n" + "x" * 500 + "\n")
+    f = GsproLogFollower(str(p))
+    f._prime()
+    assert f.state.hcp_scoring
+
 def test_a_course_files_path_holding_another_line_separator_is_one_line():
     events = parse_events("Loading Course file C:/Users/Jane Doe/Jane Doe.lib\u2028 x/Courses/riviera/riviera.gkd\n")
     assert [(e.kind, e.course) for e in events] == [("course_file", "riviera")]

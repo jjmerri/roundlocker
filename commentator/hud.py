@@ -120,6 +120,13 @@ class Scorecard:
     index: dict[int, int] = field(default_factory=dict)
     # Row name as GSPro shows it (often upper case) -> hole -> strokes. Unplayed holes are absent.
     scores: dict[str, dict[int, int]] = field(default_factory=dict)
+    hcp: bool = False   # handicap scoring's net and gross rows were on it
+    net_holes: set[int] = field(default_factory=set)   # holes with a score on a net row (not a score itself)
+
+    @property
+    def played(self) -> set[int]:
+        """Holes with a score on any row, net ones included: evidence holes were played."""
+        return {h for s in self.scores.values() for h in s} | self.net_holes
 
 
 def _fmt_distance(m: re.Match) -> str:
@@ -441,6 +448,9 @@ def parse_others(items: list[OcrItem]) -> list[OtherPlayer]:
 # was added to a round as a third player).
 SCORECARD_LABELS = {"hole", "par", "index", "hcp", "handicap", "distance", "yards", "out", "in", "total", "scorecard",
                     "statistics", "team score", "team"}
+# Handicap scoring gives each player two rows: "Name (HCP: 5)", net, then "Name (Gross)".
+HCP_ROW = re.compile(r"^(?P<name>.*?\S)\s*(?:[(\[{]\s*(?P<a>hcp|gross)\b.*|(?P<b>hcp)\s*[:;].*|(?P<c>gross)\s*[)\]}].*)$",
+                     re.I)
 
 
 def parse_scorecard(items: list[OcrItem]) -> Scorecard | None:
@@ -473,7 +483,17 @@ def parse_scorecard(items: list[OcrItem]) -> Scorecard | None:
     for row in rows[rows.index(header) + 1:]:
         label = row[0]
         name = label.text.strip()
-        if label.x > first_x - spacing * 0.5 or ":" in name or not re.search(r"[A-Za-z]", name):
+        if label.x > first_x - spacing * 0.5:
+            continue
+        # (OCR may split the suffix off into a box of its own)
+        whole = " ".join(i.text.strip() for i in row if i.x <= first_x - spacing * 0.5)
+        if (hcp := HCP_ROW.match(whole)) is not None:
+            card.hcp = True
+            if (hcp["a"] or hcp["b"] or hcp["c"]).lower() == "hcp":
+                card.net_holes |= {h for h, v in values(row).items() if 0 <= v <= 15}
+                continue   # net: the gross row is the score
+            name = hcp["name"]
+        if ":" in name or not re.search(r"[A-Za-z]", name):
             continue
         key = " ".join(name.lower().split())
         if key == "par":

@@ -35,6 +35,12 @@ def build_source(cfg: Config) -> ShotSource:
         from .gspro_log_shots import GsproLogShotSource
 
         return GsproLogShotSource(cfg.source.gspro_log)
+    from .fallback import MonitorWithOnlineShots
+    from .gspro_log_shots import GsproLogShotSource
     from .gspro_sniffer import GSProSniffer
 
-    return GSProSniffer(port=cfg.source.port, iface=cfg.source.iface)
+    sniffer = GSProSniffer(port=cfg.source.port, iface=cfg.source.iface)
+    if not cfg.source.gspro_log_truth:
+        return sniffer   # (the engine tells an online shot from this PC's by following GSPro's log)
+    # (online play: other PCs' shots are only in GSPro's log, never in this PC's Open Connect traffic)
+    return MonitorWithOnlineShots(sniffer, GsproLogShotSource(cfg.source.gspro_log, remote_only=True))

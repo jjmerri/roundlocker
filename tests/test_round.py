@@ -177,7 +177,42 @@ def test_a_best_ball_cards_team_score_row_isnt_a_player():
              OcrItem("KYLE MARTIN", 100, 130, 20), *(OcrItem("4", x, 130, 20) for x in xs),
              OcrItem("TEAM  SCORE", 100, 170, 20), *(OcrItem("4", x, 170, 20) for x in xs)]
     card = parse_scorecard(items)
-    assert set(card.scores) == {"OZZY", "KYLE MARTIN"} and card.scores["OZZY"] == {10: 5, 11: 5, 12: 5}
+    assert not card.hcp and set(card.scores) == {"OZZY", "KYLE MARTIN"} and card.scores["OZZY"] == {10: 5, 11: 5, 12: 5}
+
+
+def test_a_handicap_scoring_cards_gross_row_is_the_players_and_its_net_row_isnt_read():
+    # 12-16 (an online round, report 8BXX-9L4H): HCP scoring gives each player "Name (HCP: n)" (net) and
+    # "Name (Gross)" rows. Only "Bsizzle7231 (Gross)" came close enough to its name to match; Tacobill's
+    # and Mcbain's rows never did.
+    from commentator.hud import OcrItem, parse_scorecard
+
+    xs = [300 + 60 * i for i in range(3)]
+    rows = [("Bsizzle7231 (HCP: 5)", "3"), ("Bsizzle7231 (Gross)", "4"), ("Tacobill (HCP: 0)", "5"),
+            ("Tacobill (Gross)", "5"), ("Mcbain (HCP 9", "4")]
+    items = [OcrItem("HOLE", 100, 10, 20), *(OcrItem(str(1 + i), x, 10, 20) for i, x in enumerate(xs)),
+             OcrItem("PAR", 100, 50, 20), *(OcrItem("4", x, 50, 20) for x in xs)]
+    for n, (label, v) in enumerate(rows):
+        items += [OcrItem(label, 100, 90 + 40 * n, 20), *(OcrItem(v, x, 90 + 40 * n, 20) for x in xs)]
+    y = 90 + 40 * len(rows)   # OCR split one label in two boxes
+    items += [OcrItem("Mcbain", 80, y, 20), OcrItem("(Gross)", 150, y, 20), *(OcrItem("6", x, y, 20) for x in xs)]
+    y += 40   # and one in three, the name across two
+    items += [OcrItem("John", 40, y, 20), OcrItem("Smith", 100, y, 20), OcrItem("(Gross)", 160, y, 20),
+              *(OcrItem("7", x, y, 20) for x in xs)]
+    card = parse_scorecard(items)
+    assert card.hcp and list(card.scores) == ["Bsizzle7231", "Tacobill", "Mcbain", "John Smith"]
+    assert card.scores["Bsizzle7231"] == {1: 4, 2: 4, 3: 4} and card.scores["Mcbain"] == {1: 6, 2: 6, 3: 6}
+
+
+def test_a_handicap_scoring_cards_net_rows_still_show_holes_played_with_its_gross_rows_unread():
+    # The net row isn't a score, but it's still evidence holes were played (round-start detection).
+    from commentator.hud import OcrItem, parse_scorecard
+
+    xs = [300 + 60 * i for i in range(3)]
+    items = [OcrItem("HOLE", 100, 10, 20), *(OcrItem(str(1 + i), x, 10, 20) for i, x in enumerate(xs)),
+             OcrItem("PAR", 100, 50, 20), *(OcrItem("4", x, 50, 20) for x in xs),
+             OcrItem("Tacobill", 80, 90, 20), OcrItem("(HCP: 5)", 160, 90, 20), OcrItem("3", xs[0], 90, 20)]
+    card = parse_scorecard(items)
+    assert card.hcp and not card.scores and card.played == {1}
 
 
 def test_player_stats_computes_the_same_from_one_players_shots():
@@ -628,6 +663,17 @@ def test_scorecard_corrects_an_assumed_back_nine_start():
     assert r.start_hole == 1 and r.start_hole_assumed
     r.apply_scorecard(Scorecard(holes=list(range(1, 19)), scores={"MIKED": {10: 4, 11: 5}}))
     assert r.start_hole == 10 and r.card_scores["MikeD"] == {1: 4, 2: 5}
+
+
+def test_scorecard_start_hole_counts_an_hcp_cards_net_row_where_the_gross_rows_first_went_unread():
+    r = Round(league=LEAGUE, gspro_players=["MikeD"], course=None, scheduled_format=None)
+    r.apply_scorecard(Scorecard(holes=list(range(1, 19)), scores={"MIKED": {2: 5}}, hcp=True, net_holes={1, 2}))
+    assert r.start_hole == 1 and r.card_scores["MikeD"] == {2: 5}
+    # A card with only its net rows read (none matched as a score) still says where the round started.
+    r = Round(league=LEAGUE, gspro_players=["MikeD"], course=None, scheduled_format=None)
+    assert not r.apply_scorecard(Scorecard(holes=list(range(1, 19)), hcp=True, net_holes={10}))
+    r.apply_scorecard(Scorecard(holes=list(range(1, 19)), scores={"MIKED": {11: 5}}, hcp=True, net_holes={11}))
+    assert r.start_hole == 10 and r.card_scores["MikeD"] == {2: 5}
 
 
 def test_grounding_bans_partner_names_and_round_mode_skips_lie_checks():
@@ -9232,3 +9278,52 @@ def test_a_concede_on_the_tee_moving_to_its_player_takes_no_one_elses_score_with
     e._sync_log_scores(r)
     assert ("Corey", 1) in r.picked_up and ("Cody", 1) not in r.picked_up
     assert r.log_scores["Corey"][1] == 8 and r.log_scores["Cody"][1] == 4
+
+
+def test_a_card_row_thats_exactly_one_players_never_goes_to_another_close_to_it():
+    from commentator.hud import Scorecard
+    r = Round(league=LEAGUE, gspro_players=["Golfer1", "Golfer2"], course="X", scheduled_format=None, holes=18)
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"Golfer2": {1: 6}}))
+    assert r.card_scores == {"Golfer2": {1: 6}}
+
+
+def test_a_card_row_close_to_two_players_names_goes_to_the_closer_or_neither():
+    from commentator.hud import Scorecard
+    r = Round(league=LEAGUE, gspro_players=["Golfer1", "Golfer2"], course="X", scheduled_format=None, holes=18)
+    assert not r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"Golfer3": {1: 6}}))
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"Golfer22": {1: 6}}))
+    assert r.card_scores == {"Golfer2": {1: 6}}
+    r = Round(league=LEAGUE, gspro_players=["John", "J0hn"], course="X", scheduled_format=None, holes=18)
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"J0hn": {1: 6}}))
+    assert r.card_scores == {"J0hn": {1: 6}}   # (exactly J0hn's: not John's too, as OCR might misread it)
+    r = Round(league=LEAGUE, gspro_players=["A-B", "AB"], course="X", scheduled_format=None, holes=18)
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"AB": {1: 6}}))
+    assert r.card_scores == {"AB": {1: 6}}
+    r = Round(league=LEAGUE, gspro_players=["Golfer1", "Golfer2"], course="X", scheduled_format=None, holes=18)
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"Golfer3": {1: 6}, "Golfer22": {1: 4}}))
+    assert r.card_scores == {"Golfer2": {1: 4}}   # (Golfer3's as close to Golfer2's name as Golfer1's)
+    r = Round(league=LEAGUE, gspro_players=["Golfer2", "Golfer3"], course="X", scheduled_format=None, holes=18)
+    assert r.apply_scorecard(Scorecard(holes=[1], par={1: 4}, scores={"Golfer": {1: 6}, "Golfr2": {1: 4}}))
+    assert r.card_scores == {"Golfer2": {1: 4}}   # (the row as close to both goes to neither: the next does)
+
+
+@pytest.mark.parametrize("hcp", [False, True])
+def test_a_wrong_holes_practices_remote_gross_row_a_hole_short_doesnt_keep_it_practice(tmp_path, hcp):
+    e = _engine(tmp_path)
+    entry = next(w for w in e.league.data["schedule"] if w.get("week") == 4)
+    entry.update(start_hole=1, hole_count=9, holes="Front 9")
+    e._setup_holes = (1, 18)
+    names = ["MikeD", "Sarah"]
+    _, practice = e._classify_round(names, "Pebble Beach")
+    r = e._build_round(names, "Pebble Beach", {}, is_league=False)
+    e._note_holes_only(r, names, "Pebble Beach", practice)
+    e._start_round(r)
+    r.start_hole, r.start_hole_assumed = 1, False
+    r.par = {q: 4 for q in range(1, 19)}
+    r.set_log_scores("MikeD", {q: 4 for q in range(1, 10)})
+    r.card_scores["Sarah"] = {q: 4 for q in range(1, 9)}   # her row read a hole behind (with handicaps, Gross)
+    if hcp:
+        r.note_hcp_scoring()
+    r.seq = 10
+    assert [s.gspro for s in r.sides] == [["MikeD"], ["Sarah"]]
+    assert e._league_after_quit(r) is hcp

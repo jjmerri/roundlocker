@@ -1,6 +1,7 @@
 """Where a shot finished: filled from the next shot, and backfilled.
 
 Part of Store (commentator/store/core.py), which is these parts together."""
+import json
 import re
 import sqlite3
 
@@ -11,7 +12,7 @@ class FinishesMixin:
     """Where a shot finished: filled from the next shot, and backfilled."""
 
     _FINISH_COLS = "id, session_id, player, hole, shot_number, is_putt, outcome, mulligan, attributed, " \
-                   "to_pin_yards, finish_yards, gimme_yards, fmt"
+                   "to_pin_yards, finish_yards, gimme_yards, fmt, online, tags, shared_ball"
 
     def _finish_from_next(self, prev: sqlite3.Row, nxt: sqlite3.Row) -> float | None:
         """Where a full shot finished, read off the same player's next stroke: that stroke's distance to
@@ -24,6 +25,10 @@ class FinishesMixin:
             return None
         if not self._same_hole_next(prev, nxt) or nxt["shot_number"] != prev["shot_number"] + 1:
             return None
+        if prev["online"] and _in_penalty(prev["tags"]):
+            return None   # (an online player's numbers may not count the penalty: the next is from the drop)
+        if prev["online"] and prev["shared_ball"] and prev["shot_number"] == 1:
+            return None   # (a team's picked drive is copied to every teammate: the next may be from a partner's)
         if nxt["outcome"] == "gimme":   # its logged length, else inside the radius (None with neither)
             return nxt["to_pin_yards"] or prev["gimme_yards"] or nxt["gimme_yards"]
         return nxt["to_pin_yards"]
@@ -31,13 +36,14 @@ class FinishesMixin:
     def _fill_previous_finish(self, shot_id: int) -> None:
         """A safety net for the booth's own finish tracking (which needs GSPro's log at the next shot):
         when a stroke is recorded, the same player's previous full shot on the hole finished where this
-        one starts."""
+        one starts. (An online player's stroke misnamed as this PC's player's isn't theirs, nor the reverse.)"""
         row = self.db.execute(f"SELECT {self._FINISH_COLS} FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if not row or not row["player"] or row["player"] == "unknown" or not row["attributed"]:
             return
         prev = self.db.execute(
-            f"SELECT {self._FINISH_COLS} FROM shots WHERE session_id = ? AND player = ? AND attributed = 1"
-            " AND id < ? AND mulligan = 0 ORDER BY id DESC LIMIT 1", (row["session_id"], row["player"], shot_id)).fetchone()
+            f"SELECT {self._FINISH_COLS} FROM shots WHERE session_id = ? AND player = ? AND online = ? AND attributed = 1"
+            " AND id < ? AND mulligan = 0 ORDER BY id DESC LIMIT 1",
+            (row["session_id"], row["player"], row["online"], shot_id)).fetchone()
         if prev and (finish := self._finish_from_next(prev, row)) is not None:
             self.db.execute("UPDATE shots SET finish_yards = ? WHERE id = ?", (finish, prev["id"]))
 
@@ -72,15 +78,15 @@ class FinishesMixin:
                         f"SELECT DISTINCT session_id FROM shots WHERE record_uuid IN ({','.join('?' * len(chunk))})", chunk))
                 where, args = f" AND session_id IN ({','.join('?' * len(sessions))})", sorted(sessions)
         rows = self.db.execute(f"SELECT {self._FINISH_COLS} FROM shots WHERE attributed = 1 AND player IS NOT NULL"
-                               f" AND player != 'unknown'{where} ORDER BY session_id, player, id", args).fetchall()
+                               f" AND player != 'unknown'{where} ORDER BY session_id, player, online, id", args).fetchall()
         # An older row's stale hole-out (its player's next stroke, a gimme aside, played on): not in the cup.
         struck = [r for r in rows if r["outcome"] != "gimme"]
         played_on = {prev["id"] for prev, nxt in zip(struck, struck[1:])
-                     if (prev["session_id"], prev["player"]) == (nxt["session_id"], nxt["player"])
+                     if (prev["session_id"], prev["player"], prev["online"]) == (nxt["session_id"], nxt["player"], nxt["online"])
                      and self._same_hole_next(prev, nxt)}
         updates = []
         for prev, nxt in zip(rows, rows[1:]):
-            if prev["mulligan"] or (prev["session_id"], prev["player"]) != (nxt["session_id"], nxt["player"]):
+            if prev["mulligan"] or (prev["session_id"], prev["player"], prev["online"]) != (nxt["session_id"], nxt["player"], nxt["online"]):
                 continue
             if nxt["mulligan"]:
                 continue
@@ -114,18 +120,19 @@ class FinishesMixin:
         """A stroke isn't holed if the same player hits again on the same hole after it (a stale
         hole-out read off GSPro's log at the next tee once marked two tee shots holed). Checked both
         ways: when the next stroke is recorded, and when a holed result arrives after it. A putt that
-        was played on becomes 'missed'; a full shot loses its outcome."""
+        was played on becomes 'missed'; a full shot loses its outcome. Only by the same kind of stroke: an
+        online player's misnamed as this PC's player's says nothing of theirs, nor the reverse."""
         if shot_id is None:
             return
-        row = self.db.execute("SELECT id, session_id, player, hole, shot_number, attributed FROM shots WHERE id = ?",
+        row = self.db.execute("SELECT id, session_id, player, hole, shot_number, attributed, online FROM shots WHERE id = ?",
                               (shot_id,)).fetchone()
         if not row or not row["player"] or row["player"] == "unknown" or not row["attributed"]:
             return
         op, order = (">", "ASC") if later else ("<", "DESC")
         other = self.db.execute(
             f"SELECT id, hole, shot_number, is_putt, outcome FROM shots WHERE session_id = ? AND player = ?"
-            f" AND attributed = 1 AND outcome IS NOT 'gimme' AND id {op} ? ORDER BY id {order} LIMIT 1",
-            (row["session_id"], row["player"], shot_id)).fetchone()
+            f" AND online = ? AND attributed = 1 AND outcome IS NOT 'gimme' AND id {op} ? ORDER BY id {order} LIMIT 1",
+            (row["session_id"], row["player"], row["online"], shot_id)).fetchone()
         if not other:
             return
         holed, nxt = (row, other) if later else (other, row)
@@ -141,3 +148,12 @@ class FinishesMixin:
                         ("missed" if h["is_putt"] else None, tr[0] if tr is not None and tr[0] else None, h["id"]))
         log.warning("Shot %s was marked holed but %s hit again on the hole (shot %s): not holed",
                     h["id"], row["player"], nxt["id"])
+
+
+def _in_penalty(tags: str | None) -> bool:
+    """Whether a stored shot's tags have its ball in the water or out of bounds."""
+    from ..round import PENALTY_TAGS
+    try:
+        return bool(PENALTY_TAGS & set(json.loads(tags or "[]") or ()))
+    except (ValueError, TypeError):
+        return False

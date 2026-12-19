@@ -360,7 +360,10 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   at once, in flight; GSPro's saved copy with the same ball speed is then dropped. The
   `connector_log` fallback passes such a shot straight through instead of holding it for
   GSPconnect's copy.
-- `gspro_sniffer.py` sniffs GSPro Open Connect loopback (scapy, needs Npcap + admin).
+- `gspro_sniffer.py` sniffs GSPro Open Connect loopback (scapy, needs Npcap + admin). `build_source`
+  pairs it with a `remote_only` `GsproLogShotSource` (`fallback.MonitorWithOnlineShots`): online
+  players' shots (a Vars line with no "Shot Fired" before it, then "Online Generic Shot") from GSPro's log,
+  when `gspro_log_truth` is on. The sniffer's failure or end is the merged feed's; the online feed's is only logged.
 - `club_feeds.py` club data for shots that come without it: follows FlightScope's lines in
   `ConnectDebug.txt`, rela's log, OpenSkyPlus's (BepInEx) logs and springbok's
   MLM2PRO-GSPro-Connector's log (found from its running exe), and the engine's `_pump_source`

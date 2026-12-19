@@ -38,20 +38,21 @@ class SessionMixin:
                 [(fmt, i, i) for i in shot_ids])
             self.db.commit()
 
-    def record_gimme(self, shot_id: int, left_yards: float | None = None) -> int | None:
+    def record_gimme(self, shot_id: int, left_yards: float | None = None, number: int | None = None) -> int | None:
         """The conceded putt after `shot_id` ended inside the gimme circle: GSPro counts the stroke but
         nobody hits it, so it's stored as a putt with outcome 'gimme' and no launch data, from the green,
         `left_yards` from the hole (GSPro's tdist, when logged; else just within the gimme radius). Same
-        player, hole and flags as the stroke that left it."""
+        player, hole and flags as the stroke that left it, the stroke after it (`number`, when its own
+        number can't say: an online player's, read stale or not at all)."""
         cur = self.db.execute(
             """INSERT INTO shots (session_id, ts, player, course, hole, shot_number, club, is_putt, units,
                    lie_before, to_pin, to_pin_yards, score_to_par, tags, raw, gimme_yards, outcome, fmt, attributed,
-                   is_league, is_tournament, excluded, record_uuid, slot_id, derived_from)
-               SELECT session_id, ?, player, course, hole, shot_number + 1, NULL, 1, units, 'green', NULL, ?,
+                   is_league, is_tournament, excluded, record_uuid, slot_id, derived_from, online)
+               SELECT session_id, ?, player, course, hole, COALESCE(?, shot_number + 1), NULL, 1, units, 'green', NULL, ?,
                       score_to_par, '["gimme"]', '{}', gimme_yards, 'gimme', fmt, attributed, is_league,
-                      is_tournament, excluded, record_uuid, slot_id, uid
+                      is_tournament, excluded, record_uuid, slot_id, uid, online
                FROM shots WHERE id = ?""",
-            (time.time(), left_yards, shot_id),
+            (time.time(), number, left_yards, shot_id),
         )
         if cur.rowcount:
             self._fill_previous_finish(cur.lastrowid)

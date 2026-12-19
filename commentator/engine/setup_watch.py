@@ -497,6 +497,7 @@ class SetupWatchMixin:
         mode, groups = r.setup_mode, r.setup_groups
         if mode in ("shamble", "alternate"):
             r.no_scramble = True   # GSPro copies balls between teammates here too: not a scramble
+            self._note_balls_copied(r)
         if mode not in ("scramble", "alternate"):
             return
         names = [n for n in (r.slot_names or list(r.roster)) if n]
