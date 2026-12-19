@@ -151,6 +151,10 @@ class Store(ShotsMixin,
         self.records.sync(uuid, players, seats)
         self.db.commit()
 
+    def set_aside_said(self) -> None:
+        self.records.set_aside()
+        self.db.commit()
+
     def end_round(self, uuid: str, complete: bool = True) -> None:
         self.records.end(uuid, complete, time.time())
         self.db.commit()

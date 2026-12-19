@@ -951,6 +951,13 @@ class Live:
             return self.closing[0]
         return self._practice(session_id, at, None)
 
+    def set_aside(self) -> None:
+        """What was said since practice's last shot (a load backed out of: its opener) stays practice's,
+        not the next round's."""
+        if self.practice:
+            self._close(self.practice[0], "finished")
+            self.practice = None
+
     def known(self, u: str | None) -> bool:
         return bool(u) and self.db.execute("SELECT 1 FROM round_records WHERE uuid = ?", (u,)).fetchone() is not None
 

@@ -213,6 +213,7 @@ class PairedEngine(Engine):
             if self.ai.hole == (self._load_hole[0], 1) and (self.round is None or self.round.ended):
                 self.ai.leave()
             self._load_hole = None
+            self.store.set_aside_said()   # (its opener isn't the next round's)
 
     def _in_round(self) -> bool:
         load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
@@ -266,7 +267,8 @@ class PairedEngine(Engine):
             self._confirmed = (r.uuid, 1)
             self._skip_opening_preshot = self.cfg.commentary.opener   # (the opener has the first tee)
             self._admit(r)   # (more players at the tee than the setup screen read)
-            self._hole_admitted((r.uuid, 1), before_drive=True)   # (an opener the load didn't air)
+            # An opener the load didn't air: for after the drive if one was already struck.
+            self._hole_admitted((r.uuid, 1), before_drive=not (self._opening_fire or self._quick_fires))
         elif loaded:
             self.ai.leave()
         adopted = (self._opening_fire or self._quick_fires) and any(self._played_here(r, rec) for _, rec, _, _ in self._fire_rows.values())
@@ -411,8 +413,10 @@ class PairedEngine(Engine):
         self._tell_tray()
 
     def _tell_tray(self) -> None:
-        # Commentary still on for the hole in play shows as on (it can still be muted) till the off is taken up.
-        said = "on" if self._booth_taken == "on" else self._booth
+        # What's taken up shows: commentary on for the hole in play stays on (it can still be muted) till
+        # the off is taken up, and one granted mid-hole shows once it starts, next hole.
+        taken = self._booth_taken
+        said = taken if taken == "on" or (self._booth == "on" and taken is not None) else self._booth
         if said is not None:   # (off_web: the website's booth settings, not a mute or the overlay)
             cloud_booth.set_commentary(self.cfg.log_dir, "off_web" if said == "on"
                                        and not self.cfg.commentary.enabled else said)

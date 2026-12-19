@@ -1161,6 +1161,7 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         booth._booth_state("on", booth.ai.plan)
         assert not booth.commentary_on   # (hole 2 is in play)
         booth._booth_state("on", booth.ai.plan)   # (asked again before the hole's over: still waiting)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "not_in_plan"   # (on from the next hole)
         r.seq = 3
         booth._confirm(r)
         assert booth.commentary_on and not booth.speech.muted and booth.commentary_unavailable is None
@@ -1429,6 +1430,30 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         booth.store.db.close()
 
 
+async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struck(proxy, monkeypatch):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        booth._pending_opening = booth._opened_round = None   # (the load's opener never came)
+        booth.store.db.execute("DELETE FROM lines")
+
+        def struck(r):   # (a quick opening drive, before the tee was read)
+            booth._quick_fires = (r.id, {7})
+        monkeypatch.setattr(booth, "_adopt_quick_openers", struck)
+        await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
+                                                               lie="Tee")))
+        await finish_background(booth)
+        openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
+        assert len(openers) == 2 and "already been played" in openers[1].content.decode()
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False})
@@ -1450,17 +1475,21 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
             pass
         monkeypatch.setattr(booth, "_drain_speech", drained)   # (no voice running here)
         booth.round.ended = True
+        booth.store.end_round(booth.round.uuid)
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
         bought = booth._pending_opening.round.uuid
         monkeypatch.setattr(booth.speech, "is_idle", lambda: True)
         assert booth._in_round() and not super(type(booth), booth)._in_round()   # (loading, hole 1 bought: no restart now)
         await booth._finish_voice(booth.round)   # (the last round's closer done: the new hole 1 stays)
         assert booth.ai.hole == (bought, 1)
+        said = [i for (i,) in booth.store.db.execute("SELECT id FROM lines WHERE kind = 'opener'")]
         booth._setup_shown()   # (backed out of that load)
         assert booth.ai.hole is None and booth._load_hole is None
         booth._pending_opening = None
         await booth.handle_round_start(RoundStartEvent(hud=hud))
-        assert booth.round.uuid != bought
+        assert booth.round.uuid != bought and said
+        assert not booth.store.db.execute(f"SELECT 1 FROM lines WHERE record_uuid = ? AND id IN ({','.join('?' * len(said))})",
+                                          (booth.round.uuid, *said)).fetchone()   # (its opener not this round's)
         await booth.handle_shot(credited(booth, 1, strokes=1))
         await finish_background(booth)
         held, n = booth.ai.hole, len(proxy.tickets)
