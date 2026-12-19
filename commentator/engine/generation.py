@@ -22,6 +22,10 @@ from ..models import Line, if_dropped, when_aired
 from ..prompts import parse_lines, retry_prompt, voice_note
 from ..round import Round
 
+# How long after it's queued a line may still start playing, by kind; later it's dropped, not played
+# late. (A new shot drops every queued line sooner: speech.drop_queued.)
+LINE_LIFE_S = {"shot": 20.0, "club-throw": 20.0, "segment": 45.0, "opener": 60.0, "closer": 120.0}
+
 
 class GenerationMixin:
     """Generating and checking what's said: the model calls, grounding, and the transcript."""
@@ -217,7 +221,9 @@ class GenerationMixin:
         if not lines:
             return
         self.state.record_lines(lines)
-        self.speech.say(lines)   # (a canned line's `_clip` plays as is: Speech.say)
+        life = LINE_LIFE_S.get(kind)
+        # (a canned line's `_clip` plays as is: Speech.say)
+        self.speech.say(lines, deadline=None if life is None else time.monotonic() + life)
         self._write_transcript(lines, kind, shot_id)
 
     async def _speak(

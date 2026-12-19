@@ -1428,6 +1428,36 @@ async def test_a_line_past_its_own_deadline_is_dropped():
     assert played == ["x"]
 
 
+async def test_a_line_that_waited_past_its_kinds_life_is_dropped_not_played_late(monkeypatch, caplog):
+    import asyncio
+    import types
+
+    from commentator.engine import generation
+    from commentator.models import Line
+
+    played: list[str] = []
+
+    async def slow_play(audio):
+        played.append("x")
+        await asyncio.sleep(0.3)
+
+    monkeypatch.setattr(generation, "LINE_LIFE_S", {"segment": 0.1})
+    caplog.set_level("INFO", logger="commentator")
+    speech = SpeechQueue(_fast_tts_cfg(), _StallingTTS(), player=slow_play, stopper=lambda: None)
+    task = asyncio.create_task(speech.run())
+    e = types.SimpleNamespace(state=types.SimpleNamespace(record_lines=lambda lines: None), speech=speech,
+                              _write_transcript=lambda *a: None)
+    speech.say([Line("pbp", "a long call")])
+    generation.GenerationMixin._air_lines(e, "segment", [Line("pbp", "the wrap, by now old news")])
+    generation.GenerationMixin._air_lines(e, "closer", [Line("pbp", "no life set: waits its turn")])
+    while not speech.is_idle():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert played == ["x", "x"] and "missed its moment" in caplog.text and "old news" in caplog.text
+
+
 async def test_say_prepared_sequence_plays_every_line_not_just_the_last():
     # Regression: looping say_prepared interrupts between lines and drops all but the last, which
     # silently truncated the hole wrap and would gut the multi-line closer. The sequence helper

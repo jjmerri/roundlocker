@@ -170,7 +170,7 @@ async def test_a_long_holed_putt_gets_the_colour_reply_after_the_call(tmp_path):
                       reaction_audio={"holed": b"a", "holed_reply": b"b"})
     said = []
     engine.speech = SimpleNamespace(say_prepared_sequence=lambda items: said.append(("seq", items)),
-                                    say=lambda lines, interrupt=False: said.append(("say", lines)))
+                                    say=lambda lines, interrupt=False, **kw: said.append(("say", lines)))
     engine._play_reaction(plan, "holed", reactions["holed"])
     assert [(line.speaker, line.text, audio) for line, audio in said[0][1]] == \
         [("pbp", "Tony drains it!", b"a"), ("color", "What a putt, Nigel!", b"b")]
