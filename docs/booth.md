@@ -77,7 +77,10 @@ must start a second before the ball's modelled touchdown, its hang time by GSPro
 shortened for the lie, or within `tts.flight_audio_deadline_seconds` of impact for a shot that can't
 be flown; any other on-demand line within
 `tts.live_deadline_seconds`); one that misses it is dropped, along with the replies to it, never
-played late.
+played late. A line waiting its turn behind others is dropped too once its moment has passed: any
+line still queued when the next shot is struck, and otherwise a shot call or club-throw line not
+started within 20 s of being queued, a between-holes line within 45 s, an opener within 60 s and
+a closer within 2 minutes. Each drop is logged.
 
 Every line passes a checker (`grounding.py`) before it is spoken: numbers must come from the
 facts, nothing may claim where a ball still in the air will land, and course features need a
@@ -137,10 +140,14 @@ or model name, to the AI proxy on the pairing's own host. The account's preset c
 Minimap images travel together for each side read, and speech streams back as it is generated,
 using the booth's `tts.google_voices`. No local provider keys or voice fallbacks are used.
 
-No hole is charged until GSPro's round file or shot log confirms a recorded stroke on that hole.
-Starting a round and quitting without an accepted stroke costs nothing. On the first tee the
-booth skips pre-shot commentary and minimap reads. The opener airs once, after the first drive
-has earned the opening hole's ticket. Between holes, the wrap, the next tee's setup and minimap,
+A round started from GSPro's setup screen, with its players read there, buys the opening hole's
+ticket as the course loads, and the opener is written and voiced over the load, before the first
+drive. That hole is charged even if no shot follows: backing out after pressing start still costs
+it. The tee keeps the same round (and ticket), so the hole isn't bought twice, and the first drive's
+pre-shot call gives way to the opener. Any other hole, and an opening hole whose setup players
+weren't read (or whose ticket wasn't granted at the load), is charged only once GSPro's round file
+or shot log confirms a recorded stroke on it; until then the booth skips pre-shot commentary and
+minimap reads, and that opener airs after the first drive. Between holes, the wrap, the next tee's setup and minimap,
 and the final sign-off use the last admitted hole's ticket; a changed banner doesn't buy a hole.
 If the previous ticket expires or is refused between holes, the
 booth waits for confirmed play rather than buying another hour for the old hole.
