@@ -336,6 +336,14 @@ class PairedEngine(Engine):
         if adopted and not self._practice and not self._on_range():
             self._confirm(r)
 
+    def _pending_mismatch(self, p, is_league, course, names):
+        if why := super()._pending_mismatch(p, is_league, course, names):
+            return why
+        tee = self._roster_key(names)
+        if p.roster_key and not tee <= p.roster_key:   # (a guest the load didn't have: its hole's for others)
+            return f"tee reads {sorted(tee - p.roster_key)}, not on the load's roster {sorted(p.roster_key)}"
+        return None
+
     def _players_changed(self, r):
         super()._players_changed(r)
         if self.round is r:
