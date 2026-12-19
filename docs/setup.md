@@ -54,7 +54,7 @@ code, run it from a clone:
    the whole PC (the pairing is kept in RoundLocker's own app folder, not the home).
    Signing in waits for the round to end; a round started while the code waits for approval
    finishes on the booth that's running, but if that booth crashes before the switch, it isn't
-   started again until RoundLocker restarts (known gap: rare, and the menu says to restart).
+   started again until RoundLocker restarts (known gap: rare; choose "Restart RoundLocker to finish switching" once the round is over).
 
 Your `config.yaml`, `.env`, `data/league.json` and `logs/` are gitignored, so `git pull` updates
 the code without touching your league or settings. When a pull changes `pyproject.toml` (new
