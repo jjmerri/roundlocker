@@ -151,7 +151,11 @@ requires more than a minute's wait, the tray explains why the booth is quiet. A 
 limit drops only the affected call. Shots still record.
 
 If the PC can't check the booth at startup, it records and retries in the background. An account
-without a booth is checked again about every five minutes; commentary can start without a restart.
+without a booth is checked again about every minute and at each round start; commentary starts or
+stops between holes (never mid-hole) without a restart, and the log says "Commentary now available"
+or "Commentary stopped" with the reason. The plan decides: config.yaml's `commentary.enabled` doesn't
+count while paired (the website's booth settings can still turn it off), and the tray's **Mute
+commentary for now** quiets the PC until it's unmuted or RoundLocker restarts.
 Lite omits the Jev minimap, pre-shot vision and news calls. A hole keeps its admitted preset even
 if the account changes presets before the next tee. Replays do not spend the account's allowance.
 

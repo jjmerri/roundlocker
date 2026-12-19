@@ -292,6 +292,16 @@ beyond that is supported on paper but not yet run live:
    The menu keeps the AI booth's items together (restart, turn on or off, test, set up), then the
    live stream, the screen check, backups and problem reports, then **Settings...** and **More**.
 
+   **Paired with RoundLocker Cloud**, the account's plan decides commentary, so the menu says what it
+   is instead of offering an on/off switch: **Commentary: on**, **not in your plan** (with **Get
+   commentary...**, the plans page), **off for this bay** (a venue turned it off on the site) or **off
+   on the website**. **Mute commentary for now** quiets this PC until you unmute or RoundLocker
+   restarts. A change on the site is picked up within about a minute and at each round start, and
+   applies between holes. **Open RoundLocker Cloud** replaces the stats page; there's no **Back up
+   now** (rounds are kept on the site); **Settings...** keeps only this PC's own settings (the
+   overlay, GSPro, alerts, performance), with a link to the rest on the website; and **More** has
+   only the logs.
+
    The icon's light is grey while the booth starts (a few seconds; a notification says when it's
    ready, with any warnings, unless you untick **Options → Notify when the booth is ready** in the menu), then green when everything's fine, orange with warnings, red when
    the booth isn't running. Updates are checked every few hours (unless you untick it under **Options**; see the

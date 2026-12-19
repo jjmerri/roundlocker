@@ -330,6 +330,10 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
 - **`tray.py`** / **`tray_ui.py`** the Windows tray: starts and watches the booth, the menu, settings,
   updates. With RoundLocker Cloud on, a fresh install (no config.yaml, no pairing) first asks how it's
   used (`tray.wants_mode_choice`), and the menu signs in and out (see the season file's paragraph above).
+  Paired, the menu shows the plan's word on commentary (the booth's `commentary.json`, `cloud_booth.commentary`)
+  rather than config.yaml's switch, mutes by a file the booth watches (`ROUNDLOCKER_MUTE_FILE`, cleared at
+  tray start), opens the site instead of a stats page, and Settings keeps only `pc`-owned fields
+  (`tray_ui.fields_for`).
 - **`winapp.py`** the app's Windows identity: the tray and booth take the AppUserModelID
   `RoundLocker.RoundLocker` as they start, and the tray names it in HKCU (`Software\Classes\AppUserModelId`,
   with the logo's PNG), so notifications say RoundLocker rather than Python. The installer's shortcuts carry the same ID.

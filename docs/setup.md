@@ -38,7 +38,10 @@ code, run it from a clone:
    and Google voices; install the `jev` extra for Full-preset minimap reads when running from source
    (the Windows app includes it). Each hole is charged only after GSPro accepts a stroke on it;
    the opener airs after the first drive. If a hole can't be admitted, check the tray for the reason; shots still
-   record. If the account gains a booth, commentary can start without restarting the PC app.
+   record. If the account gains a booth, commentary can start without restarting the PC app. The
+   plan decides whether there's commentary; the tray shows its answer, and **Mute commentary for
+   now** quiets this PC until RoundLocker restarts. Paired, **Settings...** has only this PC's own
+   settings (the rest are on the website).
    Pairing does not change the self-hosted configuration.
 
    To pair, choose **Sign in to RoundLocker Cloud...** in the tray (a fresh install asks first
