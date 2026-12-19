@@ -1152,10 +1152,10 @@ def test_signing_in_pairs_and_makes_the_profile_from_the_self_hosted_config_as_t
 
 
 @pytest.mark.parametrize("how, says", [
-    ("turned down", "the owner turned this PC down"),
+    ("turned down", "the account's owner turned this PC down"),
     ("ran out", "the code ran out before it was approved. Sign in again"),
-    ("unreachable", "couldn't reach RoundLocker Cloud: offline. Check this PC's internet connection"),
-    ("too old", "needs RoundLocker 9.9 or later: update RoundLocker (Check for updates"),
+    ("unreachable", "couldn't reach RoundLocker Cloud. Check this PC's internet connection"),
+    ("too old", "needs RoundLocker 9.9 or later. Update RoundLocker (Check for updates"),
     ("cancelled", None),
 ])
 def test_a_sign_in_that_doesnt_go_through_says_why_and_leaves_the_pc_unpaired(tmp_path, api, monkeypatch, how, says):
@@ -1193,7 +1193,7 @@ def test_a_second_sign_in_while_one_is_waiting_is_turned_away(tmp_path, api, mon
     ui = _Ui()
     with file_lock(cloud.marker().with_name("pairing.lock"), 0, "test"):
         assert tray.sign_in(ui, home / "config.yaml", pair=_sign_in) is None
-    assert "being paired already" in ui.said[0] and not cloud.marker().exists()
+    assert "already signing in, in another window" in ui.said[0] and not cloud.marker().exists()
 
 
 def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False):
@@ -1212,14 +1212,14 @@ def _switching_tray(state="running", round_now=False, outside=False, live=False,
     ({"state": "crashed", "round_now": None}, None),
     ({"round_now": True}, "a round is in progress"),
     ({"state": "starting", "round_now": True}, "a round is in progress"),
-    ({"round_now": None}, "the booth hasn't said yet whether a round is in progress"),
+    ({"round_now": None}, "the booth is still starting"),
     ({"live": True}, "the live stream is on"),
     ({"state": "stopped", "live": True}, "the live stream is on"),
     ({"obs": True}, "the live stream is on"),             # (OBS streaming before live.json says so)
     ({"obs": None}, "OBS is open and didn't say whether it's streaming"),
-    ({"outside": True}, "another booth is running on this PC"),
-    ({"state": "other"}, "another booth is running on this PC"),
-    ({"outside": None}, "Windows couldn't say whether another booth is running"),
+    ({"outside": True}, "RoundLocker's booth is running in another window"),
+    ({"state": "other"}, "RoundLocker's booth is running in another window"),
+    ({"outside": None}, "RoundLocker can't check whether its booth is running in another window"),
 ])
 def test_roundlocker_restarts_itself_only_between_rounds_off_air_and_with_no_other_booth(kw, why):
     from commentator import tray
@@ -1243,7 +1243,7 @@ def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path,
     assert tray.Tray.finish_switch(t, "Signed in.") is False
     assert t.switching and relaunched == quit_ == []
     assert ui.said == [f"Signed in. RoundLocker has to restart to switch, and it won't while a round is in progress. "
-                       f"Choose \"{tray.FINISH_SWITCH}\" in the tray menu once that's over."]
+                       f"Once that's over, choose \"{tray.FINISH_SWITCH}\" in the tray menu."]
     t.round_in_progress = lambda since=None: False   # (the round's over: the menu's item)
     assert tray.Tray.finish_switch(t) is True
     assert relaunched == [(tmp_path / "self-hosted", os.getpid())] and quit_ == [1]
@@ -1317,7 +1317,8 @@ def test_signing_out_waits_for_a_round_and_is_cancelled_without_touching_anythin
     with cloud.running(t.cloud, "tray"):
         assert t._unpair() is False                     # (No to the question)
         assert t._unpair() is False
-    assert t.ui.said[-1] == "Not signed out: a round is in progress. Sign out once that's over."
+    assert t.ui.said[-1] == ("You can't sign out while a round is in progress: RoundLocker has to restart to switch. "
+                             "Try again once that's over.")
     assert events == [] and cloud.marker().exists() and not api.revoked
 
 
@@ -1331,7 +1332,7 @@ def test_signing_out_with_rounds_not_sent_offers_sign_out_anyway_and_cancel_star
         assert t._unpair() is False
         assert events == ["stop", "start"] and cloud.marker().exists() and not api.revoked
         text, choices = t.ui.offered[0]
-        assert choices == ["Sign out anyway", "Cancel"] and "1 round(s)" in text and "never be sent" in text
+        assert choices == ["Sign out anyway", "Cancel"] and "1 round(s)" in text and "they never will" in text
         assert t._unpair() is True                        # (Sign out anyway)
     assert events == ["stop", "start", "stop"] and not cloud.marker().exists() and api.revoked
     assert u in cloud_rounds.outstanding(str(t.cloud.db))[0]   # (left on this PC)
@@ -1346,21 +1347,23 @@ def test_signing_out_when_the_site_cant_confirm_it_offers_sign_out_anyway(tmp_pa
     with cloud.running(t.cloud, "tray"):
         assert t._unpair() is False
         assert t.booth.state == "stopped" and events == ["stop"]   # (as it was: not started)
-        assert "didn't confirm removing this PC" in t.ui.offered[0][0] and cloud.marker().exists()
+        assert "couldn't reach RoundLocker Cloud" in t.ui.offered[0][0] and cloud.marker().exists()
         assert t._unpair() is True
     assert not cloud.marker().exists()
 
 
 def test_signing_out_while_another_booth_holds_the_pairing_changes_nothing(tmp_path, api, monkeypatch):
+    from commentator import tray
     t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
     monkeypatch.setattr("commentator.tray.UNPAIR_WAIT_S", 0)
     with cloud.running(t.cloud, "tray"), cloud.running(t.cloud, "run"):
         assert t._unpair() is False
-    assert t.ui.said[-1] == "Not signed out: a booth is still running with this pairing. Nothing was changed."
+    assert t.ui.said[-1] == tray.unpair_refusal(cloud.Running("", "")) and "didn't close in time" in t.ui.said[-1]
     assert events == ["stop", "start"] and cloud.marker().exists() and not api.revoked and t.ui.offered == []
 
 
 def test_sign_out_anyway_never_unpairs_a_booth_started_again_while_it_asked(tmp_path, api, monkeypatch):
+    from commentator import tray
     from tests.test_cloud import _unsent_round
 
     t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
@@ -1372,7 +1375,7 @@ def test_sign_out_anyway_never_unpairs_a_booth_started_again_while_it_asked(tmp_
             return 0
         t.ui.choose = restarted_meanwhile
         assert t._unpair() is False
-    assert t.ui.said[-1] == "Not signed out: a booth is still running with this pairing. Nothing was changed."
+    assert t.ui.said[-1] == tray.unpair_refusal(cloud.Running("", "")) and "didn't close in time" in t.ui.said[-1]
     assert cloud.marker().exists() and not api.revoked
 
 
@@ -1414,6 +1417,8 @@ def test_a_booth_that_wont_stop_for_a_sign_out_is_watched_again_or_started_again
 def test_signing_out_anyway_offline_says_to_remove_the_pc_on_the_site(tmp_path, api, monkeypatch):
     import httpx
 
+    from commentator import tray
+
     from tests.test_cloud import _unsent_round
 
     t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0, 0])
@@ -1423,9 +1428,7 @@ def test_signing_out_anyway_offline_says_to_remove_the_pc_on_the_site(tmp_path, 
         assert t._unpair() is True
     assert not cloud.marker().exists()
     note, buttons = t.ui.offered[-1]   # (waited for: read before RoundLocker restarts)
-    assert buttons == ["OK"] and note.startswith("Signed out of RoundLocker Cloud, but:")
-    assert "didn't confirm removing this PC" in note and note.endswith("remove it from the sims on the site.")
-    assert "earlier sign-in's folder" in t.ui.offered[0][0]
+    assert buttons == ["OK"] and note == tray.SIGNED_OUT_UNCONFIRMED
 
 
 def test_a_season_file_that_cant_be_read_isnt_offered_as_one_round_to_wait_for():
@@ -1433,7 +1436,7 @@ def test_a_season_file_that_cant_be_read_isnt_offered_as_one_round_to_wait_for()
 
     e = cloud.Unsent("x", [cloud.UNREADABLE])
     assert e.why == "the season file can't be read" and e.forceable
-    assert "can't tell whether every round" in tray.unpair_offer(e) and "1 round" not in tray.unpair_offer(e)
+    assert "can't check whether all" in tray.unpair_offer(e) and "1 round" not in tray.unpair_offer(e)
 
 
 def test_signing_in_waits_for_the_round_to_be_over(tmp_path, monkeypatch):
@@ -1446,8 +1449,8 @@ def test_signing_in_waits_for_the_round_to_be_over(tmp_path, monkeypatch):
     ui = _Ui()
     t.__dict__.update(_cloud_busy=threading.Lock(), info=ui.info, ui=ui, home=tmp_path)
     tray.Tray._sign_in(t)
-    assert ui.said == ["Not signed in: a round is in progress. Sign in once that's over, so RoundLocker can "
-                       "restart to switch."] and not t._cloud_busy.locked()
+    assert ui.said == ["You can't sign in while a round is in progress: RoundLocker has to restart to switch. "
+                       "Try again once that's over."] and not t._cloud_busy.locked()
 
 
 @pytest.mark.parametrize("fails, says", [(ConnectionRefusedError(), False), (TimeoutError(), None),
@@ -1600,11 +1603,9 @@ def test_sign_out_offer_says_which_rounds_waiting_wont_send():
     from commentator import tray
 
     e = cloud.Unsent("x", [("a", "round 1"), ("b", "round 2")])
-    assert "leave RoundLocker running" in tray.unpair_offer(e) and "retry-refused" not in tray.unpair_offer(e)
+    assert "leave RoundLocker running" in tray.unpair_offer(e) and tray.SEND_AGAIN not in tray.unpair_offer(e)
     e = cloud.Unsent("x", [("a", "round 1"), ("b", "round 2")], {"a"})
-    text = tray.unpair_offer(e)
-    assert "refused 1 of them" in text and "--retry-refused" in text and "for the others" in text
-    assert "for the others" not in tray.unpair_offer(cloud.Unsent("x", [("a", "round 1")], {"a"}))
+    assert "turned down 1 of them" in tray.unpair_offer(e) and tray.SEND_AGAIN in tray.unpair_offer(e)
 
 
 def test_rounds_the_site_refused_too_often_are_the_ones_given_up(tmp_path):
@@ -1633,7 +1634,7 @@ def test_the_mode_chooser_wont_sign_in_beside_a_booth_started_elsewhere(tmp_path
     monkeypatch.setattr(tray, "sign_in", lambda ui, config: signed.append(1))
     ui = _Ui(picks=[0, 0, 0, 1])
     assert tray.choose_mode(ui, None) == "self"
-    assert "already running" in ui.said[0] and "couldn't say" in ui.said[1] and signed == [1]
+    assert "already running in another window" in ui.said[0] and "couldn't check" in ui.said[1] and signed == [1]
 
 
 def test_cancel_once_the_approved_pairing_is_being_kept_is_too_late(tmp_path, monkeypatch):
@@ -1669,3 +1670,21 @@ def test_a_first_start_without_windows_to_ask_in_makes_nothing(tmp_path, monkeyp
     monkeypatch.setattr(tray, "choose_mode", lambda ui, config: pytest.fail("no windows to ask in"))
     _run(monkeypatch, "tray", "--home", str(home))
     assert "couldn't open its window" in told[0] and not home.exists()
+
+
+def test_signing_out_with_rounds_the_site_turned_down_offers_to_send_them_again(tmp_path, api, monkeypatch):
+    from commentator import cloud_rounds
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0])
+    u = _unsent_round(t.cloud)
+    db = cloud_rounds.connect(str(t.cloud.db))
+    db.execute("INSERT OR REPLACE INTO cloud_uploads (uuid, revision, refusals, refused_by) VALUES (?, 0, ?, ?)",
+               (u, cloud_rounds.MAX_REFUSALS, cloud_rounds._version()))
+    db.close()
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    text, choices = t.ui.offered[0]
+    assert choices == ["Try sending them again", "Sign out anyway", "Cancel"] and "turned down 1 of them" in text
+    assert cloud_rounds.given_up(str(t.cloud.db)) == set() and events == ["stop", "start"]
+    assert cloud.marker().exists() and not api.revoked and "try sending them again" in t.ui.said[-1]

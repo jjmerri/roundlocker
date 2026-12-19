@@ -176,6 +176,10 @@ class Expired(CloudError):
     """The pairing's code ran out before it was approved."""
 
 
+class PairingBusy(CloudError):
+    """Another pairing of this PC is under way (pairing.lock)."""
+
+
 class Cancelled(CloudError):
     """The pairing was stopped on this PC (the tray's Cancel)."""
 
@@ -194,6 +198,14 @@ class NotUnpaired(CloudError):
 
 class Running(NotUnpaired):
     forceable = False
+
+
+class Changed(Running):
+    """The pairing was changed (signed out or in again) by something else meanwhile."""
+
+
+class Rejected(NotUnpaired):
+    """RoundLocker Cloud no longer accepts this PC, so it can't confirm removing it."""
 
 
 class Unusable(NotUnpaired):
@@ -1514,8 +1526,8 @@ def pair(store: TokenStore, api: str, name: str | None = None, http: Any = None,
         with file_lock(store.path.with_name("pairing.lock"), 0, "another pairing holds"):
             return _pair(store, api, name, http, clock, sleep, say, prepare, shown)
     except TimeoutError:
-        raise CloudError("this PC is being paired already (in another window): finish or stop that one "
-                         "first") from None
+        raise PairingBusy("this PC is being paired already (in another window): finish or stop that one "
+                          "first") from None
 
 
 def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Callable[[], float],
@@ -1911,7 +1923,7 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
                               "a booth is still running with this pairing") from None
             now = inspect()
             if now is None or (now.seen != prof.seen if now.damage else now.bound != prof.bound):
-                raise Running("Not unpaired: this PC's pairing changed meanwhile; run it again.",
+                raise Changed("Not unpaired: this PC's pairing changed meanwhile; run it again.",
                               "this PC's pairing changed meanwhile (it was signed out or in again elsewhere)")
             if now.damage and not force:   # (the same pairing, its profile damaged since)
                 raise Unusable(f"Not unpaired: {now.damage}. Pass --force to forget this PC's pairing here.",
@@ -1929,9 +1941,9 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
             if e.code == SIGNED_OUT:   # (an earlier unpair got through; its answer never arrived)
                 say("RoundLocker Cloud had already removed this PC (an earlier unpair).")
             elif not force:
-                raise NotUnpaired("Not unpaired: RoundLocker Cloud no longer accepts this PC, so it can't confirm "
-                                  "removing it. Remove this PC from the sims on the site, then unpair with --force.",
-                                  "it no longer accepts this PC") from None
+                raise Rejected("Not unpaired: RoundLocker Cloud no longer accepts this PC, so it can't confirm "
+                               "removing it. Remove this PC from the sims on the site, then unpair with --force.",
+                               "it no longer accepts this PC") from None
             else:
                 say("RoundLocker Cloud no longer accepts this PC, so removing it wasn't confirmed: remove it from "
                     "the sims on the site.")

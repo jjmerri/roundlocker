@@ -154,30 +154,28 @@ def wait_for_exit(pid: int, timeout: float = RESTART_WAIT_S) -> bool:
 MODE_HEADING = "How will you use RoundLocker?"
 MODES = [
     ("RoundLocker Cloud",
-     "Sign in with a RoundLocker Cloud account. Your leagues, standings, stats and booth settings live on "
-     "the website, where players can check them from their phones. Commentary uses RoundLocker's own AI and "
-     "voices, so there are no keys to set up; it comes with a paid add-on or venue plan. For home sims and "
-     "venues.",
+     "Sign in with your RoundLocker account. Your leagues, standings and stats live on the RoundLocker "
+     "website, where players can check them on their phones. Commentary uses RoundLocker's own AI and voices, "
+     "so there are no keys to set up; it comes with a paid add-on or venue plan. For home sims and venues.",
      "Use RoundLocker Cloud"),
     ("Self-hosted (your PC, your own setup)",
-     "RoundLocker runs on your PC with your own setup, and no RoundLocker account. Your league file and stats "
-     "are kept on this PC; you can publish the stats page and live stream to your own AWS account. "
-     "The default commentary setup needs your own AI provider keys, paid to those providers; fully local "
-     "setups need none. Free for personal and other noncommercial use only: not for a venue that charges "
-     "for play.",
+     "RoundLocker runs on your PC with your own setup, and no account. Your league and stats are kept on "
+     "this PC; you can publish the stats page and live stream to your own AWS account. Commentary uses your "
+     "own AI provider keys (paid to those providers), or a fully local setup. Free for personal and other "
+     "noncommercial use only: not for a venue that charges for play.",
      "Use it self-hosted"),
 ]
 MODE_FOOTER = "You can switch later from the tray. Rounds don't move between the two."
-PAIR_TEXT = ("To sign this PC in, open this page on a phone or computer signed in to RoundLocker Cloud as the "
-             "account's owner (it's open in your browser now). Check the page shows this code and this PC's "
-             "fingerprint, then approve it.")
+PAIR_TEXT = ("To sign in, approve this PC on the RoundLocker website while signed in as the account's owner. "
+             "The page is open in your browser now; you can also open it on your phone. Check the page shows "
+             "this code and this PC's fingerprint, then approve.")
 FINISH_SWITCH = "Restart RoundLocker to finish switching"
 SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
-                "This PC leaves your account on the site. The cloud leagues, history and booth settings kept on "
-                "this PC are deleted; this sign-in's season file, backups and logs stay. Any earlier sign-in's "
-                "folder whose rounds are all on RoundLocker Cloud is deleted whole: its season file (practice "
-                "included), backups and logs.\n\n"
-                "RoundLocker then runs self-hosted, with your own setup as it was. It restarts to switch.")
+                "Your rounds, leagues and stats stay in your RoundLocker account. This PC stops sending rounds "
+                "and goes back to self-hosted, with your own setup as it was. RoundLocker restarts to switch.")
+SEND_AGAIN = "Try sending them again"
+SIGNED_OUT_UNCONFIRMED = ("Signed out. RoundLocker Cloud couldn't be told, so remove this PC from your sims on "
+                          "the RoundLocker website.")
 UNPAIR_WAIT_S = 15   # signing out: how long the booth just stopped has to let go of the pairing
 
 
@@ -186,31 +184,36 @@ def unpair_offer(e) -> str:
     what to say."""
     from . import cloud
 
-    kept = "\n\nSigning out anyway also keeps any earlier sign-in's folder on this PC."
-    if isinstance(e, cloud.Unusable):
-        return (f"This PC's RoundLocker Cloud pairing can't be used: {e.why}.\n\nSigning out anyway forgets it "
-                "on this PC. Rounds that weren't sent may stay on this PC only: they'd never be sent." + kept)
-    if isinstance(e, cloud.Unsent) and e.unreadable:
-        return ("This PC's season file can't be read, so it can't tell whether every round from this PC is on "
-                "RoundLocker Cloud. Signing out now may leave rounds on this PC only: they'd never be sent." + kept)
+    if isinstance(e, cloud.Unusable) or isinstance(e, cloud.Unsent) and e.unreadable:
+        return ("RoundLocker can't check whether all of this PC's rounds reached your RoundLocker account.\n\n"
+                "If you sign out anyway, any that didn't never will.")
     if isinstance(e, cloud.Unsent):
         rounds = "\n".join(f"  {what}" for _, what in e.rounds[:5]) + ("\n  ..." if len(e.rounds) > 5 else "")
-        waiting = len(e.rounds) - len(e.given_up)
-        if not e.given_up:
-            send = ("To send them, cancel and leave RoundLocker running (connected to the internet) for a few "
-                    "minutes first.")
+        if e.given_up:
+            send = (f"RoundLocker Cloud turned down {len(e.given_up)} of them, so RoundLocker stopped sending "
+                    f"those. Choose \"{SEND_AGAIN}\" to have RoundLocker try them again, then sign out once "
+                    "they've gone.")
         else:
-            send = (f"RoundLocker Cloud has refused {len(e.given_up)} of them too often, and RoundLocker has "
-                    "stopped trying: waiting won't send those. To try them again, cancel and run "
-                    "python -m commentator.cloud upload --retry-refused in the Command prompt (More, in the tray menu)"
-                    + (", then leave RoundLocker running a few minutes for the others." if waiting else "."))
-        return (f"{len(e.rounds)} round(s) from this PC aren't on RoundLocker Cloud yet:\n{rounds}\n\n"
-                f"Signing out now leaves them on this PC only: they'll never be sent. {send}" + kept)
-    return (f"RoundLocker Cloud didn't confirm removing this PC: {e.why}.\n\n"
-            "Sign out anyway forgets the pairing on this PC; then remove this PC from the sims on the site." + kept)
+            send = ("To send them, choose Cancel and leave RoundLocker running, connected to the internet, for a "
+                    "few minutes. Then sign out again.")
+        return (f"{len(e.rounds)} round(s) from this PC haven't reached your RoundLocker account yet:\n{rounds}\n\n"
+                f"If you sign out now, they never will. {send}")
+    why = ("RoundLocker Cloud no longer accepts this PC" if isinstance(e, cloud.Rejected)
+           else "RoundLocker couldn't reach RoundLocker Cloud to sign this PC out")
+    return (f"{why}.\n\nIf you sign out anyway, this PC signs out here; then remove it from your sims on the "
+            "RoundLocker website.")
 
 
-SIGN_OUT_NOTES = ("on the site", "by hand")   # what sign-out says that's for someone to do
+def unpair_refusal(e) -> str:
+    """Signing out didn't go through and can't be forced (cloud.Running): what to say."""
+    from . import cloud
+
+    if isinstance(e, cloud.Changed):
+        return "Not signed out: this PC was signed in or out from another window meanwhile. Nothing was changed."
+    if isinstance(e, cloud.Running):
+        return ("Not signed out: RoundLocker's booth didn't close in time. Nothing was changed; try again in a "
+                "minute.")
+    return "Not signed out. Nothing was changed."
 
 
 def wants_mode_choice(home: str | Path | None) -> bool:
@@ -239,12 +242,12 @@ def choose_mode(ui, config: Path) -> str | None:
             return "self"
         booths = booth_processes()   # (no tray's yet: any is one started some other way)
         if booths is None:
-            ui.error("Not signed in: Windows couldn't say whether a booth is already running on this PC. "
-                     "Try again.")
+            ui.error("Not signed in: RoundLocker couldn't check whether its booth is already running in another "
+                     "window. Try again.")
             continue
         if booths:
-            ui.error("Not signed in: a booth is already running on this PC (started outside the tray), and "
-                     "its round can't be seen from here. Close it, then try again.")
+            ui.error("Not signed in: RoundLocker's booth is already running in another window on this PC. Close "
+                     "that window, then try again.")
             continue
         if sign_in(ui, config) is not None or cloud.marker().exists():
             return "cloud"
@@ -268,18 +271,22 @@ def sign_in_problem(e: BaseException) -> str:
     from . import cloud
 
     if isinstance(e, cloud.TurnedDown):
-        return "Not signed in: the owner turned this PC down on the RoundLocker Cloud site."
+        return "Not signed in: the account's owner turned this PC down on the RoundLocker website."
     if isinstance(e, cloud.Expired):
         return "Not signed in: the code ran out before it was approved. Sign in again for a new code."
     if isinstance(e, cloud.AlreadyPaired):
-        return "This PC is already signed in to RoundLocker Cloud (from another window). Restart RoundLocker to use it."
+        return "This PC is already signed in to RoundLocker Cloud. Restart RoundLocker to use it."
+    if isinstance(e, cloud.PairingBusy):
+        return "Not signed in: this PC is already signing in, in another window. Finish or cancel that one first."
     if isinstance(e, cloud.Unreachable):
-        return f"Not signed in: {e}. Check this PC's internet connection, then try again."
+        return ("Not signed in: RoundLocker couldn't reach RoundLocker Cloud. Check this PC's internet connection, "
+                "then try again.")
     if isinstance(e, cloud.TooOld):
-        return f"Not signed in: {e} (Check for updates, in the tray menu)."
+        return (f"Not signed in: RoundLocker Cloud needs RoundLocker {e.minimum} or later. Update RoundLocker "
+                "(Check for updates, in the tray menu), then sign in again.")
     if isinstance(e, cloud.CloudError):
         return f"Not signed in: {e}."
-    return f"Not signed in: something went wrong ({e!r}). The details are in logs\\tray-*.log."
+    return "Not signed in: something went wrong. Try again; if it keeps happening, create a problem report from the tray menu."
 
 
 def sign_in(ui, config: Path, pair=None) -> dict | None:
@@ -1801,13 +1808,11 @@ class Tray:
         a round in progress (or the booth not yet saying whether one is), the live stream on, or a booth
         this tray didn't start (whose rounds can't be seen). GSPro open between rounds is fine."""
         booth = self.booth
-        if booth.state == "other":
-            return "another booth is running on this PC, and its rounds can't be seen from here"
-        outside = self.outside_booth()
+        outside = booth.state == "other" or self.outside_booth()
         if outside:
-            return "another booth is running on this PC, and its rounds can't be seen from here"
+            return "RoundLocker's booth is running in another window (close that window)"
         if outside is None:
-            return "Windows couldn't say whether another booth is running"
+            return "RoundLocker can't check whether its booth is running in another window"
         obs = self.obs_live()   # (the slow looks first: the round's is the last, just before acting on it)
         if obs:
             return "the live stream is on"
@@ -1820,7 +1825,7 @@ class Tray:
             if now:
                 return "a round is in progress"
             if now is None:
-                return "the booth hasn't said yet whether a round is in progress"
+                return "the booth is still starting"
         return None
 
     def obs_live(self) -> bool | None:
@@ -1849,8 +1854,8 @@ class Tray:
         self._refresh()
         if why := self.restart_blocker():
             log.info("Not restarting to switch: %s", why)
-            self.info(f"{done} RoundLocker has to restart to switch, and it won't while {why}. Choose "
-                      f"\"{FINISH_SWITCH}\" in the tray menu once that's over.".strip())
+            self.info(f"{done} RoundLocker has to restart to switch, and it won't while {why}. Once that's "
+                      f"over, choose \"{FINISH_SWITCH}\" in the tray menu.".strip())
             return False
         with self._quit_lock:   # (one restart, and none once Quit has begun)
             if self._stop.is_set() or self._relaunched:
@@ -1873,14 +1878,14 @@ class Tray:
         try:
             # (once signed in, the booth that's running can't be started again until RoundLocker restarts)
             if why := self.restart_blocker():
-                self.info(f"Not signed in: {why}. Sign in once that's over, so RoundLocker can restart to switch.")
+                self.info(f"You can't sign in while {why}: RoundLocker has to restart to switch. Try again once "
+                          "that's over.")
                 return
             d = sign_in(self.ui, self.home / "config.yaml")
         finally:
             self._cloud_busy.release()
         if d is not None:
-            self.finish_switch(f"This PC is signed in to RoundLocker Cloud as {d.get('name')!r} "
-                               f"(sim {d.get('sim_name')!r}).")
+            self.finish_switch(f"Signed in to RoundLocker Cloud as {d.get('name')}, sim {d.get('sim_name')}.")
 
     def sign_out(self, *_) -> None:
         threading.Thread(target=self._safe(self._sign_out), name="sign-out", daemon=True).start()
@@ -1897,7 +1902,7 @@ class Tray:
                 prepare_home(self.launch_home)
             except Exception:
                 log.exception("Making the self-hosted home failed")
-            self.finish_switch("This PC is signed out of RoundLocker Cloud.")
+            self.finish_switch("Signed out of RoundLocker Cloud.")
 
     def _unpair(self) -> bool:
         """Sign out, as SIGN_OUT_ASK says (cloud.unpair), once that's confirmed and it's safe to stop the
@@ -1908,7 +1913,8 @@ class Tray:
         if self.ui is None or not self.ui.ask(SIGN_OUT_ASK):
             return False
         if why := self.restart_blocker():
-            self.info(f"Not signed out: {why}. Sign out once that's over.")
+            self.info(f"You can't sign out while {why}: RoundLocker has to restart to switch. Try again once "
+                      "that's over.")
             return False
         booth = self.booth
         was, proc, force, out, stopped = booth.state, booth.proc, False, False, False
@@ -1930,9 +1936,17 @@ class Tray:
                 except cloud.NotUnpaired as e:
                     log.info("Not signed out: %s", e)
                     if force or not e.forceable:
-                        self.info(f"Not signed out: {e.why}. Nothing was changed.")
+                        self.info(unpair_refusal(e))
                         return False
-                    if self.ui.choose(unpair_offer(e), ["Sign out anyway", "Cancel"]) != 0:
+                    again = isinstance(e, cloud.Unsent) and bool(e.given_up)
+                    pick = self.ui.choose(unpair_offer(e), [SEND_AGAIN] * again + ["Sign out anyway", "Cancel"])
+                    if again and pick == 0:
+                        from . import cloud_rounds
+
+                        cloud_rounds.retry_refused(str(self.cloud.db))
+                        self.info("RoundLocker will try sending them again. Sign out once they've gone.")
+                        return False
+                    if pick != again:
                         return False
                     force = True
         finally:
@@ -1947,12 +1961,11 @@ class Tray:
                         booth.start()
                     else:
                         booth.state = was
-        if todo := [text for text in said if any(note in text for note in SIGN_OUT_NOTES)]:
-            text = "Signed out of RoundLocker Cloud, but:\n\n" + "\n\n".join(todo)
+        if any("on the site" in text for text in said):   # (the rest of what's said is for the log)
             if self.ui is not None and self.ui.ok:   # (read before RoundLocker restarts)
-                self.ui.choose(text, ["OK"])
+                self.ui.choose(SIGNED_OUT_UNCONFIRMED, ["OK"])
             else:
-                self.info(text)
+                self.info(SIGNED_OUT_UNCONFIRMED)
         return True
 
     def notify(self, text: str) -> None:

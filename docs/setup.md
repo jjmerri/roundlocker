@@ -45,7 +45,7 @@ code, run it from a clone:
    whether to use RoundLocker Cloud or run self-hosted). It shows a code and this PC's fingerprint and
    opens the site, where the account's owner approves the PC. **Sign out of RoundLocker Cloud...**
    removes the PC from the account; it offers **Sign out anyway** when rounds aren't uploaded yet or
-   the site can't confirm. Either way RoundLocker restarts itself to switch, but not during a round
+   the site can't confirm, and **Try sending them again** for rounds the site turned down. Either way RoundLocker restarts itself to switch, but not during a round
    or while the live stream is on: then the tray menu shows **Restart RoundLocker to finish
    switching** for later. From the command line, `python -m commentator.cloud pair --api
    https://app.roundlocker.com` and `python -m commentator.cloud unpair [--force]` do the same and
