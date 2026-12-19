@@ -1,7 +1,10 @@
 """RoundLocker Cloud from the sim PC: pair it as a bay of a tenant (a home league or a venue).
 
-Hidden for now (there's no sign-up yet): nothing changes until this PC is paired, which is only done
-from the command line, and a pairing (or unpairing) takes effect when RoundLocker next starts:
+Hidden for now (there's no sign-up yet): nothing changes until this PC is paired. With it on, the
+tray signs the PC in and out (`sign_in`, `unpair`; tray.py) and a fresh install asks first which way
+it's used; the tray restarts itself to switch, only between rounds with the stream off
+(`tray.Tray.restart_blocker`). From the command line, a pairing (or unpairing) takes effect when
+RoundLocker next starts:
 
     python -m commentator.cloud pair --api https://app.roundlocker.com [--name "Sim PC"]
     python -m commentator.cloud status

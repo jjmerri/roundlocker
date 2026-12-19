@@ -174,7 +174,9 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   deletes the history file, the leagues and the booth settings (the season file, backups, config.yaml
   and logs stay), and,
   without --force, each earlier pairing's whole profile whose rounds are all on the cloud
-  (`cloud._forget_earlier`).
+  (`cloud._forget_earlier`). The tray signs in (`cloud.sign_in`) and out (`cloud.unpair`, holding its
+  own lifecycle lock) and restarts itself to switch (`tray.relaunch`, the environment it started
+  with), never during a round or with the stream on (`tray.Tray.restart_blocker`).
   Paired, the booth also keeps its tenant's leagues in the profile (`cloud_leagues.py`,
   `logs/leagues/`): each active league's setup and pack (its handicaps, stroke indexes, who has
   played each week, this bay's rounds with the server's word on each, and the talk facts), fetched
@@ -324,6 +326,10 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   default, swappable in one place with `backend.use()`.
 - **`settings_owner.py`** who owns each setting (`web`, `pc` or `service`): a paired booth's `web`
   ones come from RoundLocker Cloud (`cloud_settings.py`); unused self-hosted. `tools/settings_schema.py` writes it with the config's JSON Schema.
+
+- **`tray.py`** / **`tray_ui.py`** the Windows tray: starts and watches the booth, the menu, settings,
+  updates. With RoundLocker Cloud on, a fresh install (no config.yaml, no pairing) first asks how it's
+  used (`tray.wants_mode_choice`), and the menu signs in and out (see the season file's paragraph above).
 
 ### `llm/` and `tts/` (one file per provider, swapped by config)
 - `llm/`: `base.py`, `ollama_client.py`, `anthropic_client.py`, `openai_client.py`.

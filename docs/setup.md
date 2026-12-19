@@ -41,6 +41,16 @@ code, run it from a clone:
    record. If the account gains a booth, commentary can start without restarting the PC app.
    Pairing does not change the self-hosted configuration.
 
+   To pair, choose **Sign in to RoundLocker Cloud...** in the tray (a fresh install asks first
+   whether to use RoundLocker Cloud or this PC only). It shows a code and this PC's fingerprint and
+   opens the site, where the account's owner approves the PC. **Sign out of RoundLocker Cloud...**
+   removes the PC from the account; it offers **Sign out anyway** when rounds aren't uploaded yet or
+   the site can't confirm. Either way RoundLocker restarts itself to switch, but not during a round
+   or while the live stream is on: then the tray menu shows **Restart RoundLocker to finish
+   switching** for later. From the command line, `python -m commentator.cloud pair --api
+   https://app.roundlocker.com` and `python -m commentator.cloud unpair [--force]` do the same and
+   take effect when RoundLocker next starts.
+
 Your `config.yaml`, `.env`, `data/league.json` and `logs/` are gitignored, so `git pull` updates
 the code without touching your league or settings. When a pull changes `pyproject.toml` (new
 packages, or the shared `scoring/` package it now ships), run the `pip install -e` line again. An editable install points at one checkout's code, so if you keep several checkouts, give each its own venv or rerun `pip install -e .` after switching. See [DEPLOY.md](../DEPLOY.md) for running on

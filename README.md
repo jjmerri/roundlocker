@@ -131,7 +131,8 @@ On a PC paired with **RoundLocker Cloud** (not released yet), RoundLocker suppli
 voices selected in the booth settings; no provider keys are needed. No hole is charged until GSPro
 accepts a stroke on it, so the opener airs after the first drive. If there's no allowance for the
 next hole, the tray explains why commentary is quiet and shots keep recording. An already admitted
-hole can finish. Unpaired, the self-hosted
+hole can finish. Sign in to RoundLocker Cloud, or out, from the tray; RoundLocker restarts itself to
+switch, between rounds with the live stream off. Unpaired, the self-hosted
 providers, fallbacks and settings are unchanged. See [Models and voices](docs/booth.md#models-and-voices).
 
 Between shots they can drop in an aside, kept occasional so the golf stays first: a recent golf
