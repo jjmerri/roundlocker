@@ -1582,15 +1582,21 @@ def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Calla
     raise Expired("the code ran out before it was approved; start again")
 
 
-def sign_in(api: str | None = None, name: str | None = None, config: str | None = None, **kw: Any) -> dict:
+def sign_in(api: str | None = None, name: str | None = None, config: str | None = None,
+            cancelled: Callable[[], bool] = lambda: False, **kw: Any) -> dict:
     """Pair this PC (`pair`) and make its profile as it's approved, seeded from the self-hosted
     config.yaml (`config`: see _self_hosted_config). For the command line and the tray. `api` None:
-    default_api()."""
+    default_api(). `cancelled` is asked once more as it's approved: a Cancel while the last poll was
+    out keeps nothing (the site lists the PC until it's removed there)."""
     if inspect() is not None:
         raise AlreadyPaired("This PC is already paired (or its pairing is damaged): unpair it first.")
     seed = _seed(config)
-    return pair(store(), api or default_api(), name,
-                prepare=lambda rec: make_profile(folder_key(rec), rec, seed), **kw)
+
+    def prepare(rec: dict) -> None:
+        if cancelled():
+            raise Cancelled("cancelled on this PC as it was approved")
+        make_profile(folder_key(rec), rec, seed)
+    return pair(store(), api or default_api(), name, prepare=prepare, **kw)
 
 
 def left_behind_note(d: dict) -> str | None:
@@ -1859,8 +1865,9 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
     backups, settings and logs kept (`_forget_cloud_copies`); without `force`, each earlier pairing's
     whole profile whose every round is on RoundLocker Cloud is deleted too (`_forget_earlier`).
     A refusal raises NotUnpaired (Running, Unsent), with nothing changed. `held`: the lifecycle locks
-    the caller holds itself (the paired tray's own); `wait`: how long to wait for the others (a booth
-    just stopped). `say` gets what's said along the way."""
+    the caller holds itself (the paired tray's own); the others are then taken even with `force`
+    (a booth started again meanwhile isn't unpaired from under it); `wait`: how long to wait for them
+    (a booth just stopped). `say` gets what's said along the way."""
     if prof.damage:
         if not force:
             raise NotUnpaired(f"Not unpaired: {prof.damage}. Pass --force to forget this PC's pairing here.",
@@ -1874,7 +1881,7 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
         _forget_cloud_copies(prof, say)
         return
     with ExitStack() as locked:
-        if not force:
+        if not force or held:
             try:
                 for who in LIFECYCLE:
                     if who not in held:

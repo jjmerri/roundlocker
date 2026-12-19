@@ -159,11 +159,12 @@ MODES = [
      "voices, so there are no keys to set up; it comes with a paid add-on or venue plan. For home sims and "
      "venues.",
      "Use RoundLocker Cloud"),
-    ("On this PC only (self-hosted)",
-     "No account. Free for personal and other noncommercial use. Your league file, season and stats page "
-     "stay on this PC (unless you publish them to your own website). Commentary needs your own AI "
-     "provider keys, paid to those providers.",
-     "Use it on this PC only"),
+    ("Self-hosted (your PC, your own setup)",
+     "RoundLocker runs on your PC with your own setup, and no RoundLocker account. Your league file and stats "
+     "are kept on this PC; you can publish the stats page and live stream to your own AWS account. "
+     "Commentary needs your own AI provider keys, paid to those providers. Free for personal and other "
+     "noncommercial use only: not for a venue that charges for play.",
+     "Use it self-hosted"),
 ]
 MODE_FOOTER = "You can switch later from the tray. Rounds don't move between the two."
 PAIR_TEXT = ("To sign this PC in, open this page on a phone or computer signed in to RoundLocker Cloud as the "
@@ -174,8 +175,7 @@ SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
                 "This PC leaves your account on the site. The cloud leagues, history and booth settings kept on "
                 "this PC are deleted (and any earlier sign-in's copy whose rounds are all on RoundLocker Cloud); "
                 "this sign-in's season file, backups and logs stay.\n\n"
-                "RoundLocker then runs on this PC only, with your self-hosted setup as it was. It restarts to "
-                "switch.")
+                "RoundLocker then runs self-hosted, with your own setup as it was. It restarts to switch.")
 UNPAIR_WAIT_S = 15   # signing out: how long the booth just stopped has to let go of the pairing
 
 
@@ -194,13 +194,15 @@ def unpair_offer(e) -> str:
 
 
 def wants_mode_choice(home: str | Path | None) -> bool:
-    """As the tray starts for `home`: a first start (no config.yaml there yet), with RoundLocker Cloud
-    switched on and this PC not paired, asks how it'll be used before anything is made."""
+    """As the tray starts for `home` (--home, else the default): a first start (no config.yaml there yet,
+    and it no folder of RoundLocker Cloud's), with RoundLocker Cloud switched on and this PC not paired,
+    asks how it'll be used before anything is made. (The pairing is the PC's, wherever `home` is.)"""
     from . import cloud
 
     if not cloud_enabled() or cloud.marker().exists():
         return False
-    return not ((Path(home) if home else default_home()).resolve() / "config.yaml").exists()
+    config = (Path(home) if home else default_home()).resolve() / "config.yaml"
+    return not config.exists() and not cloud._in_profile(config)
 
 
 def choose_mode(ui, config: Path) -> str | None:
@@ -217,6 +219,19 @@ def choose_mode(ui, config: Path) -> str | None:
             return "self"
         if sign_in(ui, config) is not None or cloud.marker().exists():
             return "cloud"
+
+
+def cloud_switchable() -> bool:
+    """Whether RoundLocker Cloud was on as this RoundLocker started (cloud.enabled, but the preview
+    switch only from the environment it started with, as a restart sees it, not from its .env)."""
+    from . import cloud
+
+    if cloud.ENABLED:
+        return True
+    for prefix in (appdir.ENV_PREFIX, appdir.OLD_ENV_PREFIX):
+        if (value := appdir.STARTED_ENV.get(prefix + "CLOUD_PREVIEW")) is not None:
+            return value == "1"
+    return False
 
 
 def sign_in_problem(e: BaseException) -> str:
@@ -256,7 +271,8 @@ def sign_in(ui, config: Path, pair=None) -> dict | None:
         if cancel.wait(seconds):
             raise cloud.Cancelled("cancelled on this PC")
     try:
-        d = (pair or cloud.sign_in)(config=str(config), shown=shown, sleep=nap, say=log.info)
+        d = (pair or cloud.sign_in)(config=str(config), shown=shown, sleep=nap, say=log.info,
+                                    cancelled=cancel.is_set)
     except cloud.Cancelled:
         log.info("Signing in to RoundLocker Cloud: cancelled")
         return None
@@ -1755,7 +1771,27 @@ class Tray:
                 return "the booth hasn't said yet whether a round is in progress"
         if not self.surely_off_air():
             return "the live stream is on"
+        obs = self.obs_live()
+        if obs:
+            return "the live stream is on"
+        if obs is None:
+            return "OBS is open and didn't say whether it's streaming"
         return None
+
+    def obs_live(self) -> bool | None:
+        """Whether OBS is streaming (its output's on), before live.json says so; None: OBS is open but
+        didn't answer. False without the live stream set up, or OBS closed."""
+        if not self.cfg.live.enabled:
+            return False
+        from . import live_stream
+
+        try:
+            if not live_stream.obs_running():
+                return False
+            return live_stream.Obs(self.cfg.live.obs_host, self.cfg.live.obs_port).live()
+        except Exception as e:
+            log.info("OBS didn't say whether it's streaming: %r", e)
+            return None
 
     def finish_switch(self, done: str = "") -> bool:
         """Restart RoundLocker in its new mode (paired or unpaired since it started) if that's safe now
@@ -1842,10 +1878,13 @@ class Tray:
                     force = True
         finally:
             if not out:
-                if was in ("starting", "running"):
-                    self.booth.start()
-                else:
-                    self.booth.state = was
+                with self._quit_lock:
+                    if self._stop.is_set():
+                        pass
+                    elif was in ("starting", "running"):
+                        self.booth.start()
+                    else:
+                        self.booth.state = was
         return True
 
     def notify(self, text: str) -> None:
@@ -1914,7 +1953,7 @@ class Tray:
             sep,
             item("Settings...", safe(self.settings)),
             item("Sign in to RoundLocker Cloud...", safe(self.sign_in),
-                 visible=lambda _: self.cloud is None and cloud_enabled() and not self.switching),
+                 visible=lambda _: self.cloud is None and cloud_switchable() and not self.switching),
             item("Sign out of RoundLocker Cloud...", safe(self.sign_out),
                  visible=lambda _: self.cloud is not None and not self.switching),
             item("More", pystray.Menu(

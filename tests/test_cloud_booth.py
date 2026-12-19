@@ -5,6 +5,7 @@ import sys
 import time
 import types
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -1190,11 +1191,11 @@ def test_a_second_sign_in_while_one_is_waiting_is_turned_away(tmp_path, api, mon
     assert "being paired already" in ui.said[0] and not cloud.marker().exists()
 
 
-def _switching_tray(state="running", round_now=False, outside=False, live=False):
+def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False):
     from commentator import tray
 
     t = types.SimpleNamespace(booth=types.SimpleNamespace(state=state, launched=5.0),
-                              outside_booth=lambda: outside, surely_off_air=lambda: not live)
+                              outside_booth=lambda: outside, surely_off_air=lambda: not live, obs_live=lambda: obs)
     t.round_in_progress = lambda since=None: round_now if since == 5.0 else pytest.fail("not since the booth started")
     t.restart_blocker = lambda: tray.Tray.restart_blocker(t)
     return t
@@ -1209,6 +1210,8 @@ def _switching_tray(state="running", round_now=False, outside=False, live=False)
     ({"round_now": None}, "the booth hasn't said yet whether a round is in progress"),
     ({"live": True}, "the live stream is on"),
     ({"state": "stopped", "live": True}, "the live stream is on"),
+    ({"obs": True}, "the live stream is on"),             # (OBS streaming before live.json says so)
+    ({"obs": None}, "OBS is open and didn't say whether it's streaming"),
     ({"outside": True}, "another booth is running on this PC"),
     ({"state": "other"}, "another booth is running on this PC"),
     ({"outside": None}, "Windows couldn't say whether another booth is running"),
@@ -1351,6 +1354,57 @@ def test_signing_out_while_another_booth_holds_the_pairing_changes_nothing(tmp_p
     assert events == ["stop", "start"] and cloud.marker().exists() and not api.revoked and t.ui.offered == []
 
 
+def test_sign_out_anyway_never_unpairs_a_booth_started_again_while_it_asked(tmp_path, api, monkeypatch):
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
+    monkeypatch.setattr("commentator.tray.UNPAIR_WAIT_S", 0)
+    _unsent_round(t.cloud)
+    with cloud.running(t.cloud, "tray"), ExitStack() as booth:
+        def restarted_meanwhile(text, choices):
+            booth.enter_context(cloud.running(t.cloud, "run"))   # ("Restart the booth", from the menu)
+            return 0
+        t.ui.choose = restarted_meanwhile
+        assert t._unpair() is False
+    assert t.ui.said[-1] == "Not signed out: a booth is still running with this pairing. Nothing was changed."
+    assert cloud.marker().exists() and not api.revoked
+
+
+def test_a_sign_out_that_doesnt_go_through_starts_no_booth_once_roundlocker_is_quitting(tmp_path, api, monkeypatch):
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
+
+    def quit_meanwhile(text, choices):
+        t._stop.set()
+        return 1
+    t.ui.choose = quit_meanwhile
+    from tests.test_cloud import _unsent_round
+    _unsent_round(t.cloud)
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    assert events == ["stop"] and cloud.marker().exists()
+
+
+def test_a_cancel_as_the_pc_is_approved_keeps_no_pairing(tmp_path, api, monkeypatch):
+    from commentator import tray
+
+    home = _self_hosted_home(tmp_path, monkeypatch)
+    monkeypatch.setattr(tray.webbrowser, "open", lambda url: None)
+    ui = _Ui()
+
+    def cancelled_while_polling(req):
+        if req.url.path.endswith("/token"):
+            ui.cancel_now()
+        return None
+    api.hook = cancelled_while_polling
+
+    def pairing(text, code, fingerprint, link, cancel):
+        ui.cancel_now = cancel
+        return lambda: None
+    ui.pairing = pairing
+    assert tray.sign_in(ui, home / "config.yaml", pair=_sign_in) is None
+    assert ui.said == [] and not cloud.marker().exists() and list(cloud.root().glob("*/pairing.json")) == []
+
+
 def test_the_first_start_asks_how_its_used_only_when_fresh_with_cloud_on(tmp_path, api, monkeypatch):
     from commentator import tray
 
@@ -1363,8 +1417,31 @@ def test_the_first_start_asks_how_its_used_only_when_fresh_with_cloud_on(tmp_pat
     home.mkdir()
     (home / "config.yaml").write_text("", encoding="utf-8")   # (an existing install)
     assert not tray.wants_mode_choice(home)
+    for kept in (cloud.root(), cloud.root() / "scratch"):  # (RoundLocker Cloud's own folder is no home)
+        assert not tray.wants_mode_choice(kept)
     paired(api)
     assert not tray.wants_mode_choice(tmp_path / "other")    # (paired)
+
+
+def test_the_first_starts_choice_is_asked_for_an_empty_home_given_with_home_whatever_the_default_holds(
+        tmp_path, monkeypatch):
+    from commentator import tray
+
+    default = tmp_path / "RoundLocker"
+    default.mkdir()
+    (default / "config.yaml").write_text("log_dir: logs\n", encoding="utf-8")
+    monkeypatch.setattr(tray, "default_home", lambda: default)
+    assert not tray.wants_mode_choice(None) and tray.wants_mode_choice(tmp_path / "scratch")
+    asked = []
+    monkeypatch.setattr(tray, "single_instance", lambda: True)
+    monkeypatch.setattr("commentator.tray_ui.Ui", lambda *a, **kw: _Ui())
+    monkeypatch.setattr(tray, "choose_mode", lambda ui, config: asked.append(config))
+    _run(monkeypatch, "tray", "--home", str(tmp_path / "scratch"))
+    assert asked == [(tmp_path / "scratch").resolve() / "config.yaml"]
+    assert not (tmp_path / "scratch").exists() and sorted(p.name for p in default.iterdir()) == ["config.yaml"]
+    with pytest.raises(SystemExit, match="RoundLocker Cloud profile"):   # (nor is the pairing's folder a home)
+        _run(monkeypatch, "tray", "--home", str(cloud.root() / "scratch"))
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("pick", [None, "self", "cloud"])
@@ -1404,13 +1481,13 @@ def test_the_first_starts_choice_comes_back_after_a_sign_in_that_didnt_go_throug
     assert tray.choose_mode(ui, tmp_path / "config.yaml") is None
     assert len(tries) == 2 and len(ui.offered) == 3
     heading, options, footer = ui.offered[0]
-    assert heading == tray.MODE_HEADING and [o[0] for o in options] == ["RoundLocker Cloud", "On this PC only (self-hosted)"]
+    assert heading == tray.MODE_HEADING and [o[0] for o in options] == ["RoundLocker Cloud", "Self-hosted (your PC, your own setup)"]
     assert footer == "You can switch later from the tray. Rounds don't move between the two."
     assert tray.choose_mode(_Ui(picks=[1]), tmp_path / "config.yaml") == "self" and len(tries) == 2
 
 
 def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, api, monkeypatch):
-    from commentator import tray
+    from commentator import appdir, tray
     from commentator.config import load_config
 
     pystray = pytest.importorskip("pystray")
@@ -1430,3 +1507,7 @@ def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, a
     monkeypatch.setattr(cloud, "ENABLED", False)
     plain.switching = False
     assert shown(plain) == [] and pystray
+    monkeypatch.setenv(cloud.PREVIEW_ENV, "1")   # (from its .env: a restart wouldn't see it)
+    assert shown(plain) == []
+    monkeypatch.setattr(appdir, "STARTED_ENV", {cloud.PREVIEW_ENV: "1"})
+    assert shown(plain) == ["Sign in to RoundLocker Cloud..."]
