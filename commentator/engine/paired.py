@@ -53,7 +53,8 @@ class PairedEngine(Engine):
         self._want_air = cfg.commentary.enabled
         self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
         self._booth: str | None = None   # what the cloud last said of commentary (cloud_booth.COMMENTARY_STATES)
-        self._booth_wanted: tuple[bool, str | None] | None = None   # a change waiting for the hole to end
+        self._booth_taken: str | None = None   # ...and the word this booth has taken up
+        self._booth_wanted: tuple[str, str | None] | None = None   # a change waiting for the hole to end
         self._why: tuple[str, float] | None = None   # (why there's no booth, when asked)
         self._recheck = asyncio.Event()
         # Initialize off-air, not failed. Once sync answers, use the live (web-updatable) config.
@@ -316,18 +317,20 @@ class PairedEngine(Engine):
             log.info("Commentary now available: %s", why)
         elif was == "on" and not on:
             log.info("Commentary stopped: %s", why)
-        self._tell_tray()
-        if on and self.commentary_unavailable is None and was is not None:
+        if on and self._booth_taken == "on":
             self._booth_wanted = None   # (on all along, or an off still waiting for the hole to end)
-            return
-        # Off takes effect at once unless this booth has commentary taken up (the hole in play keeps it).
-        self._booth_wanted = (on, why)
-        self._take_up_booth(now=not on and (was is None or self.commentary_unavailable is not None))
+        else:
+            # Off takes effect at once unless this booth has commentary taken up (the hole in play keeps it).
+            self._booth_wanted = (state, why)
+            self._take_up_booth(now=not on and self._booth_taken != "on")
+        self._tell_tray()
 
     def _tell_tray(self) -> None:
-        if self._booth is not None:   # (off_web: the website's booth settings, not a mute or the overlay)
-            cloud_booth.set_commentary(self.cfg.log_dir, "off_web" if self._booth == "on"
-                                       and not self.cfg.commentary.enabled else self._booth)
+        # Commentary still on for the hole in play shows as on (it can still be muted) till the off is taken up.
+        said = "on" if self._booth_taken == "on" else self._booth
+        if said is not None:   # (off_web: the website's booth settings, not a mute or the overlay)
+            cloud_booth.set_commentary(self.cfg.log_dir, "off_web" if said == "on"
+                                       and not self.cfg.commentary.enabled else said)
 
     def _mid_hole(self) -> bool:
         r = self.round
@@ -336,8 +339,10 @@ class PairedEngine(Engine):
     def _take_up_booth(self, now: bool = False) -> None:
         if self._booth_wanted is None or (self._mid_hole() and not now):
             return
-        (on, why), self._booth_wanted = self._booth_wanted, None
-        if on:
+        (state, why), self._booth_wanted = self._booth_wanted, None
+        self._booth_taken = state
+        self._tell_tray()
+        if state == "on":
             self.commentary_unavailable = None
             self.health.clear("commentary.unavailable", why="Booth allowance available")
             self._ai_issue(None)

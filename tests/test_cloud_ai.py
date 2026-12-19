@@ -1150,14 +1150,17 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         assert "Commentary stopped: No booth allowance" in caplog.text
         booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
         assert booth.commentary_on and booth.ai.ready   # (asked again a minute on: still the hole's)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"   # (still on air: the tray can mute it)
         r.seq = 2
         booth._confirm(r)
         assert not booth.commentary_on and not booth.ai.ready and booth.speech.muted
         assert "No booth allowance" in booth.commentary_unavailable
 
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "not_in_plan"
         await booth.ai.sync()
         booth._booth_state("on", booth.ai.plan)
         assert not booth.commentary_on   # (hole 2 is in play)
+        booth._booth_state("on", booth.ai.plan)   # (asked again before the hole's over: still waiting)
         r.seq = 3
         booth._confirm(r)
         assert booth.commentary_on and not booth.speech.muted and booth.commentary_unavailable is None
@@ -1173,13 +1176,20 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         booth.store.db.close()
 
 
-async def test_a_booth_the_website_turned_off_tells_the_tray_so(proxy):
-    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False}, overlay={"enabled": False})
+async def test_a_booth_the_website_turned_off_tells_the_tray_so_and_takes_it_up_when_turned_on(proxy):
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False}, overlay={"enabled": False},
+                         commentary={"opener": False})
     cfg.commentary.enabled = False   # (as the website's booth settings lay it)
     booth = await _open_paired_engine(cfg)
     try:
-        assert not hasattr(booth, "ai") and cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
+        await booth._connect_booth()
+        assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
+        booth.cfg.commentary.enabled = True   # (turned on on the website: no restart)
+        booth._settings_changed({"commentary"}, {"commentary.enabled": True}, {"commentary.enabled": False})
+        assert booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
+        await finish_background(booth)
     finally:
+        await booth.ai.close()
         booth.store.db.close()
 
 

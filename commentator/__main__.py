@@ -49,25 +49,23 @@ async def _open_paired_engine(cfg: Config):
 
     if cfg.source.type == "replay":
         return _build_recording_engine(cfg, unavailable="Cloud allowances are for live holes, not replays")
-    if cfg.commentary.enabled or _overlay_wanted(cfg):
+    # (built with commentary off on the website too: turned on there, it's taken up without a restart)
+    try:
+        ai = CloudAI(cloud.startup)
         try:
-            ai = CloudAI(cloud.startup)
-            try:
-                return _build_paired_engine(cfg, ai)
-            except BaseException as exc:
-                logging.getLogger("commentator").debug("Paired engine build failed (%s)", type(exc).__name__)
-                await ai.close()
-                raise
-        except SeasonCopyFailed:
+            return _build_paired_engine(cfg, ai)
+        except BaseException as exc:
+            logging.getLogger("commentator").debug("Paired engine build failed (%s)", type(exc).__name__)
+            await ai.close()
             raise
-        except Exception as exc:
-            reason = str(exc) if isinstance(exc, Quiet) else "RoundLocker booth unavailable (startup_failed)"
-            cloud_booth.set_ai_issue(reason)
-            cloud_booth.set_commentary(cfg.log_dir, "unavailable")
-            logging.getLogger("commentator").warning("%s; recording only", reason)
-            return _build_recording_engine(cfg, unavailable=reason)
-    cloud_booth.set_commentary(cfg.log_dir, "off_web")   # (the website's booth settings turn it off)
-    return _build_recording_engine(cfg)
+    except SeasonCopyFailed:
+        raise
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, Quiet) else "RoundLocker booth unavailable (startup_failed)"
+        cloud_booth.set_ai_issue(reason)
+        cloud_booth.set_commentary(cfg.log_dir, "unavailable")
+        logging.getLogger("commentator").warning("%s; recording only", reason)
+        return _build_recording_engine(cfg, unavailable=reason)
 
 
 def _build_engine(cfg: Config):
