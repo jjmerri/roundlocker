@@ -88,13 +88,12 @@ file by hand.
   been recorded on the course today, the booth opens the broadcast. With the early opener on
   (`commentary.preround`: off by default self-hosted, on by default on a paired PC), it reads the course and roster (league players and guests alike) off
   GSPro's setup screen, from the PLAYERS tab with no player dropdown open (checked four times a
-  second, so a quick click on to another tab still catches the names), during the
-  course load and airs the opener the instant the tee HUD confirms the same course and team.
-  If the names were never on screen, the opener is made for the last roster read and airs at
-  the tee only if the tee shows exactly those players.
-  Paired with RoundLocker Cloud, the opener is written and played during the load instead, and the
-  opening hole is charged then, even if the player backs out; if the players weren't read there, the
-  opener waits for the first drive ([booth.md](booth.md)).
+  second, so a quick click on to another tab still catches the names), and airs the opener
+  during the course load (or, if it's still being written, the instant the tee HUD confirms the
+  same course and team). If the names were never on screen, the opener is made for the last
+  roster read and airs at the tee only if the tee shows exactly those players. Paired with
+  RoundLocker Cloud, the opening hole is charged at the load, even if the player backs out, and
+  if the names weren't read the opener waits for the first drive ([booth.md](booth.md)).
 - **Holes in the round** come from the setup screen too: the HOLES tab's FRONT 9 and BACK 9
   boxes (both is 18 from hole 1, one is that nine), sampled every quarter second so a quick
   visit just before Play still counts. A setup that never opens the HOLES tab is taken as
