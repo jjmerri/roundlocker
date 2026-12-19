@@ -4,6 +4,7 @@ import hashlib
 import json
 from types import SimpleNamespace
 import threading
+import time
 
 import httpx
 import pytest
@@ -1476,6 +1477,23 @@ async def test_a_load_set_aside_at_the_tee_for_another_course_keeps_its_opener(p
         booth.store.db.close()
 
 
+async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_opener_go(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        loaded = booth._pending_opening.round.uuid
+        r = booth._build_round(["Ann"], "Wynn", {}, False)   # (as _join_round builds it)
+        booth._start_round(r)
+        assert r.uuid == loaded and booth._pending_opening is None and len(proxy.tickets) == 1
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False})
@@ -1507,8 +1525,9 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         said = [i for (i,) in booth.store.db.execute("SELECT id FROM lines WHERE kind = 'opener'")]
         dropped, mark = [], booth._load_mark
         monkeypatch.setattr(booth.speech, "drop_since", dropped.append)
+        booth._played_setup = ("Wynn", ["Ann", "Bo"], ["Ann", "Bo"], time.monotonic())
         booth._setup_shown()   # (backed out of that load)
-        assert booth.ai.hole is None and booth._load_hole is None
+        assert booth.ai.hole is None and booth._load_hole is None and booth._played_setup is None
         assert dropped == [mark] and mark is not None   # (its opener not still to play)
         booth._pending_opening = None
         await booth.handle_round_start(RoundStartEvent(hud=hud))

@@ -213,7 +213,7 @@ class PairedEngine(Engine):
             log.info("Back on the setup screen: the hole 1 bought as %s loaded is left", self._load_hole[1])
             if self.ai.hole == (self._load_hole[0], 1) and (self.round is None or self.round.ended):
                 self.ai.leave()
-            self._load_hole = None
+            self._load_hole, self._played_setup = None, None   # (nor its players the next tee's)
             self._drop_load_opener()
             p = self._pending_opening
             if p is not None and p.aired:   # (nor the opener the next round had)
@@ -265,6 +265,9 @@ class PairedEngine(Engine):
             # bought twice (nor once more after an admission whose answer was lost: the cloud knows it
             # by this UUID), nor its record taken for a stopped booth's round continued.
             r.uuid, r.fresh_start, self._load_mark = loaded[0], True, None
+            p = self._pending_opening
+            if p is not None and p.round is not r:   # (a join: the load's opener can't start another round as this one)
+                self._pending_opening, self._opener_prepared_for = None, frozenset()
         else:
             if loaded:   # (another course, or a load long gone: what's said since isn't its opener)
                 if time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds:
