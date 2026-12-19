@@ -1143,6 +1143,10 @@ def _tray(args, prof, ui=None) -> None:
         cloud.startup = prof
         home, first = prof.home, False
         launch_home = Path(args.home).resolve() if args.home else tray.default_home()
+        if cloud._in_profile(launch_home / "config.yaml"):   # (--home naming a profile: signed out, not that)
+            appdir.notes.append(f"{launch_home} is a RoundLocker Cloud profile: signing out goes to "
+                                f"{tray.default_home()}")
+            launch_home = tray.default_home()
     else:
         home, first = tray.prepare_home(args.home)
         launch_home = home

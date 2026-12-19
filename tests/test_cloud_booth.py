@@ -740,6 +740,19 @@ def test_the_paired_trays_start_with_windows_keeps_the_self_hosted_launch_folder
     assert saved == [(True, home.resolve())]
 
 
+def test_a_paired_tray_given_its_profile_as_home_signs_out_to_the_default_folder(tmp_path, api, monkeypatch):
+    from commentator import tray
+
+    _self_hosted_home(tmp_path, monkeypatch)
+    paired(api)
+    made = []
+    monkeypatch.setattr(tray, "single_instance", lambda: True)
+    monkeypatch.setattr(tray, "Tray", lambda *a, **kw: types.SimpleNamespace(run=lambda: made.append(kw["launch_home"])))
+    monkeypatch.setattr(cli, "_setup_logging", lambda *a, **kw: None)
+    _run(monkeypatch, "tray", "--home", str(cloud.locate().home))
+    assert made == [tray.default_home()]
+
+
 def test_paired_the_release_self_test_runs_only_against_a_folder_it_is_given(tmp_path, api, monkeypatch):
     from commentator import tray
 
@@ -1337,6 +1350,24 @@ def test_a_switch_waiting_for_a_restart_keeps_the_running_booth(tmp_path, monkey
     tray.Tray.restart_booth(t)
     assert tray.Tray.restart_unchanged(t, None) is False
     assert restarted == [] and said == [tray.SWITCH_PENDING] * 2
+
+
+def test_cancelling_sign_out_keeps_a_booth_started_again_from_the_menu_meanwhile(tmp_path, api, monkeypatch):
+    from commentator import tray
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[1])
+    t.booth.state = "crashed"
+    started = types.SimpleNamespace(poll=lambda: None)
+
+    def restarted_meanwhile(e, cut_off=False):   # (Restart the booth, chosen while the offer was open)
+        t.booth.proc, t.booth.state = started, "running"
+        return "offer"
+    monkeypatch.setattr(tray, "unpair_offer", restarted_meanwhile)
+    _unsent_round(t.cloud)
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    assert t.booth.state == "running" and t.booth.proc is started and events == ["stop"]
 
 
 def _paired_tray(api, monkeypatch, tmp_path, **ui):

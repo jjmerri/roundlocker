@@ -1998,8 +1998,8 @@ class Tray:
         finally:
             if not out:
                 with self._quit_lock:
-                    if self._stop.is_set():
-                        pass
+                    if self._stop.is_set() or booth.proc is not None and booth.proc is not proc:
+                        pass   # (or started again meanwhile, from the menu: kept as it is)
                     elif not stopped and proc is not None and proc.poll() is None:
                         with booth._lock:   # (it wouldn't stop: watched again, not started twice)
                             booth.proc, booth._wanted, booth.state = proc, True, was
