@@ -41,6 +41,10 @@ DRAIN_S = 15.0         # how often the upload loop looks for done rounds to send
 BLOCKED_S = 900.0      # how long it waits when the cloud refuses every upload from this PC
 BEHIND_S = 900.0       # finished rounds not all on RoundLocker Cloud for this long: the tray goes red, whatever the cause
 HEALTH = "cloud-health.json"
+# The booth's word on commentary for the tray: "on", "not_in_plan", "off_bay" (a venue's bay without it),
+# "unavailable" (the cloud can't say now, or the league's suspended); rewritten as it changes.
+COMMENTARY = "commentary.json"
+COMMENTARY_STATES = ("on", "not_in_plan", "off_bay", "unavailable")
 LOG_DAYS = 30          # paired: how long the profile's logs are kept (tidy)
 DAY_FILES = re.compile(r"(?:booth|tray|transcript)-(\d{4}-\d{2}-\d{2})\.(?:log|txt)")
 
@@ -62,12 +66,31 @@ def set_stream_issues(issues: list[tuple[str, str]]) -> None:
 
 def set_health(log_dir: str | Path, issues: list[tuple[str, str]]) -> None:
     """The tray's view of uploads: (level, message) pairs, level 'fail' or 'warn'; [] clears it."""
-    path = Path(log_dir) / HEALTH
+    _write(Path(log_dir) / HEALTH, {"issues": [{"level": lvl, "message": msg} for lvl, msg in issues]})
+
+
+def set_commentary(log_dir: str | Path, state: str) -> None:
+    _write(Path(log_dir) / COMMENTARY, {"state": state})
+
+
+def commentary(log_dir: str | Path, since: float) -> str | None:
+    """What a booth started at `since` (wall clock) last said of commentary (COMMENTARY_STATES), or None:
+    nothing yet, or only an earlier booth's word."""
+    path = Path(log_dir) / COMMENTARY
+    try:
+        if path.stat().st_mtime < since - 2:
+            return None
+        state = json.loads(path.read_text(encoding="utf-8")).get("state")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return state if state in COMMENTARY_STATES else None
+
+
+def _write(path: Path, data: dict) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"issues": [{"level": lvl, "message": msg} for lvl, msg in issues]}),
-                       encoding="utf-8")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         log.debug("Couldn't write %s", path, exc_info=True)

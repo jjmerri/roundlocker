@@ -999,6 +999,8 @@ def booth_config(cfg: Any, prof: Profile | None, replay: bool = False) -> Any:
     The live stream itself (OBS, its folder and when it's on air) is the profile config's own `live`
     settings: on there, it goes to RoundLocker Cloud (cloud_stream), never to a bucket; off by default.
     With it on, the booth reads and answers the cloud's chat (cloud_chat), at the chat's defaults.
+    Commentary is on unless the website's booth settings turn it off (the plan, and a venue's switch
+    for each bay, decide whether a bay has it: cloud_ai); the profile config's switch doesn't count.
     The booth settings kept from the website (cloud_settings), once there are any, are laid over the
     profile config's website-owned settings first (the chat's among them; it's on with the stream
     unless they turn it off; the stream itself stays the profile's, each bay's own); not for a replay
@@ -1016,6 +1018,8 @@ def booth_config(cfg: Any, prof: Profile | None, replay: bool = False) -> Any:
     out = type(cfg)()
     for name in CARRIED:
         setattr(out, name, getattr(src, name))
+    if web is None:   # (the cloud decides whether a bay has commentary: config.yaml's switch doesn't count)
+        out.commentary.enabled = True
     out.log_dir = str(prof.logs)                 # logs, prompt logs, screens, round files, problem reports
     out.db_path = str(prof.db)
     out.history_file = str(prof.home / "data" / "history.json")

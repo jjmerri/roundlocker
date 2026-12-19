@@ -27,6 +27,9 @@ KEEPALIVE_S = 60
 # The cloud sends this exact message with not_in_plan when a free taste needs hardware IDs.
 _TASTE_UPDATE = "Update RoundLocker to use the free taste"
 _OLD_TASTE_UPDATE = "Update Shotcast to use the free taste"   # (the cloud's wording from before the rename)
+# ...and this one with not_in_plan for a venue's bay without commentary (switched off on the site, or past
+# the bays its plan covers).
+OFF_BAY = "Commentary is off for this bay"
 
 
 # Runtime-only config: "shotcast" is not a self-hosted YAML or Settings choice.
@@ -135,8 +138,9 @@ class Refusal(Quiet):
         if self.status == 401:
             self.action = "renew"
         reason = _REASONS.get(self.code, "Booth request refused")
-        if self.code == "not_in_plan" and body.get("message") in (_TASTE_UPDATE, _OLD_TASTE_UPDATE):
-            reason = _TASTE_UPDATE  # Don't echo arbitrary response text into the tray or logs.
+        self.off_bay = self.code == "not_in_plan" and body.get("message") == OFF_BAY
+        if self.code == "not_in_plan" and body.get("message") in (_TASTE_UPDATE, _OLD_TASTE_UPDATE, OFF_BAY):
+            reason = OFF_BAY if self.off_bay else _TASTE_UPDATE  # Don't echo arbitrary response text into the tray or logs.
         super().__init__(f"{reason} ({self.code})")
 
 
@@ -172,6 +176,7 @@ class CloudAI:
         self.stopped = False
         self.closed = False
         self.ready = False
+        self.plan = ""   # (the last sync's booth, said in the log)
         self.account_roles: frozenset[str] = frozenset()
         self.ticket_roles: frozenset[str] | None = None
         self.preset_roles = PRESETS.copy()
@@ -272,10 +277,25 @@ class CloudAI:
             if booth is None:
                 raise NoBooth("No booth allowance available for this account (not_in_plan)")
             self._preset(booth)
+            self.plan = f"{booth.get('state') or 'unknown'} allowance, {booth['preset']} preset"
         self.ready = True
         if self.suspended.is_set():
             self.suspended.clear()
             self.issue(self.quiet)
+
+    async def why_no_booth(self) -> str:
+        """After sync's `booth: null`, why, as a pass's refusal says (a pass costs nothing): "off_bay" (a
+        venue's bay without commentary), "suspended" (the league), else "not_in_plan"."""
+        try:
+            await self._device("/api/devices/ai/pass")
+        except Refusal as exc:
+            if exc.code == "league_suspended":
+                return "suspended"
+            if exc.off_bay:
+                return "off_bay"
+        except Quiet:
+            pass
+        return "not_in_plan"
 
     def select(self, round_id: str, seq: int, players: int) -> bool:
         if self.closed or self.stopped:

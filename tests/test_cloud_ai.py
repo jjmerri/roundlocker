@@ -8,7 +8,7 @@ import threading
 import httpx
 import pytest
 
-from commentator import cloud, cloud_booth
+from commentator import cloud, cloud_ai, cloud_booth
 from commentator.__main__ import _open_paired_engine
 from commentator.cloud_ai import CloudAI, Quiet
 from commentator.config import Config
@@ -1101,14 +1101,119 @@ async def test_recording_booth_recovers_after_startup_failure_or_later_grant(pro
         assert not booth.commentary_on and booth.speech.muted
         reason = "No booth allowance" if null_booth else "http_503"
         assert reason in booth.commentary_unavailable and reason in cloud_booth.ai_issues[0][1]
-        assert not proxy.requests and not proxy.passes and not proxy.tickets
+        # (with no booth, a pass asks why: it costs nothing, and buys no hole)
+        assert not proxy.requests and proxy.passes == null_booth and not proxy.tickets
+        assert cloud_booth.commentary(cfg.log_dir, 0) == ("not_in_plan" if null_booth else "unavailable")
         waits.append(delay)
     await booth._connect_booth(sleep=backoff)
-    assert waits == [300 if null_booth else 1]
+    assert waits == [60 if null_booth else 1]
     assert booth.commentary_on and not booth.speech.muted and not cloud_booth.ai_issues
-    assert booth.commentary_unavailable is None
+    assert booth.commentary_unavailable is None and cloud_booth.commentary(cfg.log_dir, 0) == "on"
     await booth.ai.close()
     booth.store.db.close()
+
+
+async def test_a_bay_without_commentary_says_why_and_asks_again_every_minute(proxy, caplog):
+    proxy.sync_responses += [httpx.Response(200, json={"booth": None})] * 3
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False})
+    booth = await _open_paired_engine(cfg)
+    off = httpx.Response(403, json={"error": "not_in_plan", "action": "fix", "message": cloud_ai.OFF_BAY})
+    real = proxy.backend.hook
+    proxy.backend.hook = lambda req: (proxy.pass_requests.append(req), off)[1] \
+        if req.url.path.endswith("/pass") else real(req)
+    waits = []
+
+    async def wait(delay):
+        assert cloud_booth.commentary(cfg.log_dir, 0) == "off_bay" and cloud_ai.OFF_BAY in booth.commentary_unavailable
+        waits.append(delay)
+    caplog.set_level("INFO", logger="commentator")
+    try:
+        await booth._connect_booth(sleep=wait)
+        assert waits == [60, 60, 60] and proxy.passes == 1   # (why: asked once in WHY_S)
+        assert booth.commentary_on and "Commentary now available: paid allowance, full preset" in caplog.text
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, caplog):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
+                                                     commentary={"opener": False}))
+    caplog.set_level("INFO", logger="commentator")
+    try:
+        await booth._connect_booth()
+        r = booth._build_round(["Ann"], None, {}, False)
+        booth._start_round(r)
+        booth._confirm(r)
+        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+        assert booth.commentary_on and booth.ai.ready   # (the hole in play keeps its commentary)
+        assert "Commentary stopped: No booth allowance" in caplog.text
+        r.seq = 2
+        booth._confirm(r)
+        assert not booth.commentary_on and not booth.ai.ready and booth.speech.muted
+        assert "No booth allowance" in booth.commentary_unavailable
+
+        await booth.ai.sync()
+        booth._booth_state("on", booth.ai.plan)
+        assert not booth.commentary_on   # (hole 2 is in play)
+        r.seq = 3
+        booth._confirm(r)
+        assert booth.commentary_on and not booth.speech.muted and booth.commentary_unavailable is None
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_round_start_asks_the_cloud_again(proxy):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    monitor = asyncio.create_task(booth._monitor_booth())
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if booth.commentary_on:
+                break
+        proxy.sync_responses.append(httpx.Response(200, json={"booth": None}))
+        booth._start_round(booth._build_round(["Ann"], None, {}, False))
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if not booth.commentary_on:
+                break
+        assert not booth.commentary_on and booth._booth == "not_in_plan"
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_the_trays_mute_silences_this_pc_until_unmuted(proxy, tmp_path, monkeypatch):
+    from commentator.engine import paired
+
+    monkeypatch.setattr(paired, "MUTE_POLL_S", 0.01)
+    mute = tmp_path / "commentary-muted"
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    watch = asyncio.create_task(booth._watch_mute(str(mute)))
+
+    async def settle():
+        for _ in range(5):
+            await asyncio.sleep(0.02)
+    try:
+        await booth._connect_booth()
+        assert booth.commentary_on
+        mute.touch()
+        await settle()
+        assert not booth.commentary_on and booth._want_air
+        booth.set_commentary(True)   # (the website's switch, say: muted still)
+        assert not booth.commentary_on
+        mute.unlink()
+        await settle()
+        assert booth.commentary_on
+    finally:
+        watch.cancel()
+        await asyncio.gather(watch, return_exceptions=True)
+        await booth.ai.close()
+        booth.store.db.close()
 
 
 async def test_count_both_partners_on_a_scramble_teams_shared_profile(proxy):

@@ -1,16 +1,24 @@
 """Admission follows confirmed play, not a speculative roster on the setup screen."""
 import asyncio
+import os
 import sys
+from contextlib import suppress
 from contextvars import ContextVar
 
 from .common import log
 from .core import Engine
-from .. import cloud_booth
-from ..cloud_ai import AdmissionRefused, CloudAI, Hole, NoBooth, Quiet, QuietHole, enforce_stream, refusal_reason
+from .. import appdir, cloud_booth
+from ..cloud_ai import (OFF_BAY, AdmissionRefused, CloudAI, Hole, NoBooth, Quiet, QuietHole, enforce_stream,
+                        refusal_reason)
 from ..minimap import JevMinimap
 from ..prompt_log import PromptLog
 from ..round import Round
 from ..speech import SpeechQueue
+
+
+NO_BOOTH_S = 60      # no commentary for this bay: how often the cloud is asked again (and as each round starts)
+WHY_S = 300          # ...and how often why (a pass's refusal: the plan, or a venue's bay switched off)
+MUTE_POLL_S = 1.0    # how often the tray's "Mute commentary for now" file is looked for
 
 
 class PairedSpeech(SpeechQueue):
@@ -42,6 +50,11 @@ class PairedEngine(Engine):
         self._opened_round: str | None = None
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._want_air = cfg.commentary.enabled
+        self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
+        self._booth: str | None = None   # what the cloud last said of commentary (cloud_booth.COMMENTARY_STATES)
+        self._booth_wanted: tuple[bool, str | None] | None = None   # a change waiting for the hole to end
+        self._why: tuple[str, float] | None = None   # (why there's no booth, when asked)
+        self._recheck = asyncio.Event()
         # Initialize off-air, not failed. Once sync answers, use the live (web-updatable) config.
         super().__init__(cfg=cfg.model_copy(update={"commentary": cfg.commentary.model_copy(update={"enabled": False})}),
                          **kwargs)
@@ -123,6 +136,9 @@ class PairedEngine(Engine):
     def _confirm(self, r: Round) -> None:
         if r.ended or not 1 <= r.seq <= r.holes:
             return
+        if self._confirmed != (r.uuid, r.seq):
+            self._confirmed = None
+            self._take_up_booth()
         self._confirmed = (r.uuid, r.seq)
         self._admit(r)
 
@@ -204,6 +220,8 @@ class PairedEngine(Engine):
     def _start_round(self, r):
         self._confirmed = self._last_minimap = None
         self.ai.leave()
+        self._take_up_booth()
+        self._recheck.set()   # (the cloud asked again: a plan bought, or a bay switched, since)
         super()._start_round(r)  # begin_round has now resolved the UUID, including a resumed round
         self.ai.in_play = lambda hole: not r.ended and not r.closing and hole == self._confirmed == (r.uuid, r.seq)
         adopted = (self._opening_fire or self._quick_fires) and any(self._played_here(r, rec) for _, rec, _, _ in self._fire_rows.values())
@@ -219,6 +237,7 @@ class PairedEngine(Engine):
         self._want_air = on
         if not self.ai.ready:
             return
+        on = on and not self._muted
         super().set_commentary(on)
         if self.round and on:
             self._admit(self.round)
@@ -231,6 +250,7 @@ class PairedEngine(Engine):
             await super()._handle_round_end(event)
         finally:
             if r and r.ended and self.round is r:
+                self._take_up_booth()
                 if self.speech.is_idle():
                     self.ai.leave()
                 else:
@@ -246,42 +266,116 @@ class PairedEngine(Engine):
         # The opener needs a ticket; a setup can still be abandoned.
         return
 
-    async def _connect_booth(self, sleep=asyncio.sleep):
+    async def _connect_booth(self, sleep=None, recheck: bool = False):
+        """Until the cloud says this bay has commentary: asked again every NO_BOOTH_S while it has
+        none (and as a round starts), sooner after a failure. `recheck`: on, asked again as a round
+        starts, where a failed ask isn't an answer and changes nothing."""
+        sleep = sleep or self._wait_recheck
         delay = 1
         while not self.ai.stopped:
             try:
                 await self.ai.sync()
             except Quiet as exc:
+                if recheck and not isinstance(exc, NoBooth):
+                    return
+                recheck = False
                 reason = refusal_reason("league_suspended") if self.ai.suspended.is_set() else str(exc)
-                self.commentary_unavailable = reason
-                self._ai_issue(reason)
-                if self.cfg.health.enabled:
-                    self.health.raise_issue("commentary.unavailable", "warn", reason + ". Recording only.")
+                state = "unavailable"
+                if isinstance(exc, NoBooth):
+                    state = await self._why_no_booth()
+                    if state == "off_bay":
+                        reason = OFF_BAY
+                self._booth_state(state, reason)
                 if self.ai.stopped:
                     return
-                await sleep(300 if isinstance(exc, NoBooth) else delay)
-                delay = min(delay * 2, 300)
+                await sleep(NO_BOOTH_S if isinstance(exc, NoBooth) else delay)
+                delay = 1 if isinstance(exc, NoBooth) else min(delay * 2, 300)
             else:
-                self.commentary_unavailable = None
-                self.health.clear("commentary.unavailable", why="Booth allowance available")
-                self._ai_issue(None)
-                self.set_commentary(self._want_air)
+                self._why = None
+                self._booth_state("on", self.ai.plan)
                 return
 
+    async def _why_no_booth(self) -> str:
+        if self._why is None or self.ai.clock() - self._why[1] >= WHY_S:
+            self._why = (await self.ai.why_no_booth(), self.ai.clock())
+        return "unavailable" if self._why[0] == "suspended" else self._why[0]
+
+    async def _wait_recheck(self, delay: float) -> None:
+        self._recheck.clear()
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._recheck.wait(), delay)
+
+    def _booth_state(self, state: str, why: str | None) -> None:
+        """What the cloud said of commentary: told to the tray and logged as it changes, and taken up
+        now, or once the hole in play is over (never mid-hole)."""
+        was, self._booth = self._booth, state
+        on = state == "on"
+        if on and was != "on":
+            log.info("Commentary now available: %s", why)
+        elif was == "on" and not on:
+            log.info("Commentary stopped: %s", why)
+        cloud_booth.set_commentary(self.cfg.log_dir, state)
+        if on and self.commentary_unavailable is None and was == "on":
+            return
+        self._booth_wanted = (on, why)
+        self._take_up_booth(now=not on and was != "on")
+
+    def _mid_hole(self) -> bool:
+        r = self.round
+        return r is not None and not r.ended and self._confirmed == (r.uuid, r.seq)
+
+    def _take_up_booth(self, now: bool = False) -> None:
+        if self._booth_wanted is None or (self._mid_hole() and not now):
+            return
+        (on, why), self._booth_wanted = self._booth_wanted, None
+        if on:
+            self.commentary_unavailable = None
+            self.health.clear("commentary.unavailable", why="Booth allowance available")
+            self._ai_issue(None)
+            self.set_commentary(self._want_air)
+            return
+        self.commentary_unavailable = why
+        if self.commentary_on:
+            super().set_commentary(False)
+        self.ai.ready = False
+        self._ai_issue(why)
+        if self.cfg.health.enabled:
+            self.health.raise_issue("commentary.unavailable", "warn", f"{why}. Recording only.")
+
     async def _monitor_booth(self):
+        await self._connect_booth()
         while not self.ai.stopped:
-            await self._connect_booth()
-            if self.ai.stopped:
-                return
-            await self.ai.suspended.wait()
-            await asyncio.sleep(300)
+            self._recheck.clear()
+            waits = [asyncio.ensure_future(self._recheck.wait()), asyncio.ensure_future(self.ai.suspended.wait())]
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for w in waits:
+                    w.cancel()
+            if self.ai.suspended.is_set():
+                await asyncio.sleep(300)
+                await self._connect_booth()
+            else:
+                await self._connect_booth(recheck=True)
+
+    async def _watch_mute(self, path: str) -> None:
+        while True:
+            muted = os.path.exists(path)
+            if muted != self._muted:
+                self._muted = muted
+                log.info("Commentary %s from the tray", "muted" if muted else "unmuted")
+                self.set_commentary(self._want_air)
+            await asyncio.sleep(MUTE_POLL_S)
 
     async def run(self) -> None:
         log.info("Checking booth allowance; recording while RoundLocker Cloud answers")
-        sync = asyncio.create_task(self._monitor_booth(), name="booth-sync")
+        tasks = [asyncio.create_task(self._monitor_booth(), name="booth-sync")]
+        if mute := appdir.env("MUTE_FILE"):
+            tasks.append(asyncio.create_task(self._watch_mute(mute), name="booth-mute"))
         try:
             await super().run()
         finally:
-            sync.cancel()
-            await asyncio.gather(sync, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             await self.ai.close()

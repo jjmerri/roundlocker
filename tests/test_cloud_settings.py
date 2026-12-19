@@ -100,6 +100,16 @@ def test_before_the_first_save_the_profiles_own_config_stands(booth):
     assert cloud_settings.started is None
 
 
+def test_commentary_is_on_unless_the_website_turns_it_off(booth):
+    prof, _ = booth
+    prof.config.write_text(prof.config.read_text().replace("enabled: true", "enabled: false"))
+    assert not load_config(prof.config).commentary.enabled   # (a new self-hosted config.yaml's: off)
+    assert _cfg(prof).commentary.enabled   # (the plan decides, not config.yaml)
+    _keep(prof.logs, 2, DOC | {"commentary": DOC["commentary"] | {"enabled": False}}, prof.bound)
+    assert not _cfg(prof).commentary.enabled
+    assert not cloud.booth_config(load_config(prof.config), None).commentary.enabled   # (self-hosted: as before)
+
+
 def test_the_website_owned_settings_are_the_defaults_with_the_document_over_them(booth):
     prof, b = booth
     b.save(DOC | {"tts": DOC["tts"] | {"google_voices": {"pbp": "en-US-Chirp3-HD-Charon"}}})
