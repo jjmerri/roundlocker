@@ -1385,15 +1385,79 @@ def test_a_sign_out_that_doesnt_go_through_starts_no_booth_once_roundlocker_is_q
     assert events == ["stop"] and cloud.marker().exists()
 
 
-def test_a_booth_that_wont_stop_for_a_sign_out_is_started_again(tmp_path, api, monkeypatch):
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_booth_that_wont_stop_for_a_sign_out_is_watched_again_or_started_again(tmp_path, api, monkeypatch, alive):
+    import threading
+
     t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
+    proc = types.SimpleNamespace(poll=lambda: None if alive else 1)
+    t.booth.__dict__.update(proc=proc, _lock=threading.RLock(), _wanted=True)
 
     def stuck():
+        t.booth.proc, t.booth._wanted, t.booth.state = None, False, "stopped"
         raise OSError("access denied")
     t.booth.stop = stuck
     with cloud.running(t.cloud, "tray"), pytest.raises(OSError):
         t._unpair()
-    assert events == ["start"] and cloud.marker().exists()
+    assert cloud.marker().exists()
+    if alive:   # (not a second booth beside the one still running)
+        assert events == [] and t.booth.proc is proc and t.booth._wanted and t.booth.state == "running"
+    else:
+        assert events == ["start"]
+
+
+def test_signing_out_anyway_offline_says_to_remove_the_pc_on_the_site(tmp_path, api, monkeypatch):
+    import httpx
+
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0])
+    _unsent_round(t.cloud)
+    api.hook = lambda req: httpx.Response(503, json={"detail": "down"}) if req.method == "DELETE" else None
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is True
+    assert not cloud.marker().exists()
+    assert t.ui.said[-1].startswith("Signed out, but RoundLocker Cloud didn't confirm removing this PC")
+    assert t.ui.said[-1].endswith("remove it from the sims on the site.")
+
+
+def test_a_season_file_that_cant_be_read_isnt_offered_as_one_round_to_wait_for():
+    from commentator import tray
+
+    e = cloud.Unsent("x", [cloud.UNREADABLE])
+    assert e.why == "the season file can't be read" and e.forceable
+    assert "can't tell whether every round" in tray.unpair_offer(e) and "1 round" not in tray.unpair_offer(e)
+
+
+def test_signing_in_waits_for_the_round_to_be_over(tmp_path, monkeypatch):
+    import threading
+
+    from commentator import tray
+
+    monkeypatch.setattr(tray, "sign_in", lambda *a: pytest.fail("signed in mid-round"))
+    t = _switching_tray(round_now=True)
+    ui = _Ui()
+    t.__dict__.update(_cloud_busy=threading.Lock(), info=ui.info, ui=ui, home=tmp_path)
+    tray.Tray._sign_in(t)
+    assert ui.said == ["Not signed in: a round is in progress. Sign in once that's over, so RoundLocker can "
+                       "restart to switch."] and not t._cloud_busy.locked()
+
+
+@pytest.mark.parametrize("fails, says", [(ConnectionRefusedError(), False), (TimeoutError(), None),
+                                         (None, True)])
+def test_obs_not_listening_is_off_air_and_obs_not_answering_is_unknown(monkeypatch, fails, says):
+    from commentator import live_stream, tray
+
+    def call(self, request, data=None):
+        if fails is not None:
+            raise live_stream.ObsError("no") from fails
+        return {"outputActive": True}
+    monkeypatch.setattr(live_stream.Obs, "call", call)
+    t = types.SimpleNamespace(cfg=types.SimpleNamespace(live=types.SimpleNamespace(
+        enabled=True, obs_host="localhost", obs_port=4455)))
+    assert tray.Tray.obs_live(t) is says
+    t.cfg.live.enabled = False
+    assert tray.Tray.obs_live(t) is False
 
 
 def test_a_cancel_as_the_pc_is_approved_keeps_no_pairing(tmp_path, api, monkeypatch):

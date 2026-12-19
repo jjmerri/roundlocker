@@ -186,6 +186,9 @@ def unpair_offer(e) -> str:
     what to say."""
     from . import cloud
 
+    if isinstance(e, cloud.Unsent) and e.unreadable:
+        return ("This PC's season file can't be read, so it can't tell whether every round from this PC is on "
+                "RoundLocker Cloud. Signing out now may leave rounds on this PC only: they'd never be sent.")
     if isinstance(e, cloud.Unsent):
         rounds = "\n".join(f"  {what}" for _, what in e.rounds[:5]) + ("\n  ..." if len(e.rounds) > 5 else "")
         return (f"{len(e.rounds)} round(s) from this PC aren't on RoundLocker Cloud yet:\n{rounds}\n\n"
@@ -1789,9 +1792,12 @@ class Tray:
         from . import live_stream
 
         try:
-            if not live_stream.obs_running():
-                return False
             return live_stream.Obs(self.cfg.live.obs_host, self.cfg.live.obs_port).live()
+        except live_stream.ObsError as e:
+            if isinstance(e.__cause__, ConnectionRefusedError):   # (nothing listening: OBS closed)
+                return False
+            log.info("OBS didn't say whether it's streaming: %r", e)
+            return None
         except Exception as e:
             log.info("OBS didn't say whether it's streaming: %r", e)
             return None
@@ -1826,6 +1832,10 @@ class Tray:
         if not self._cloud_busy.acquire(blocking=False):
             return
         try:
+            # (once signed in, the booth that's running can't be started again until RoundLocker restarts)
+            if why := self.restart_blocker():
+                self.info(f"Not signed in: {why}. Sign in once that's over, so RoundLocker can restart to switch.")
+                return
             d = sign_in(self.ui, self.home / "config.yaml")
         finally:
             self._cloud_busy.release()
@@ -1861,16 +1871,22 @@ class Tray:
         if why := self.restart_blocker():
             self.info(f"Not signed out: {why}. Sign out once that's over.")
             return False
-        was, force, out = self.booth.state, False, False
+        booth = self.booth
+        was, proc, force, out, stopped = booth.state, booth.proc, False, False, False
+        said: list[str] = []
+
+        def say(text: str) -> None:
+            log.info("Sign-out: %s", text)
+            said.append(text)
         try:
             with self._quit_lock:
                 if self._stop.is_set():
                     return False
-                self.booth.stop()
+                booth.stop()
+                stopped = True
             while not out:
                 try:
-                    cloud.unpair(self.cloud, cloud.store(), force, say=lambda text: log.info("Sign-out: %s", text),
-                                 held=("tray",), wait=UNPAIR_WAIT_S)
+                    cloud.unpair(self.cloud, cloud.store(), force, say=say, held=("tray",), wait=UNPAIR_WAIT_S)
                     out = True
                 except cloud.NotUnpaired as e:
                     log.info("Not signed out: %s", e)
@@ -1885,10 +1901,15 @@ class Tray:
                 with self._quit_lock:
                     if self._stop.is_set():
                         pass
+                    elif not stopped and proc is not None and proc.poll() is None:
+                        with booth._lock:   # (it wouldn't stop: watched again, not started twice)
+                            booth.proc, booth._wanted, booth.state = proc, True, was
                     elif was in ("starting", "running"):
-                        self.booth.start()
+                        booth.start()
                     else:
-                        self.booth.state = was
+                        booth.state = was
+        if site := [text for text in said if "on the site" in text]:
+            self.info("Signed out, but " + " ".join(site))
         return True
 
     def notify(self, text: str) -> None:

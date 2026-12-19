@@ -748,6 +748,12 @@ def test_unpairs_refusals_say_whether_forcing_it_would_do(api, monkeypatch):
     assert any(u in s for s in said) and cloud.locate() is None and api.revoked
 
 
+def test_pair_with_an_empty_api_address_is_refused_not_sent_to_the_default(api, monkeypatch):
+    with pytest.raises(SystemExit, match="isn't a RoundLocker Cloud address"):
+        _pair_cli(api, monkeypatch, "--api", "")
+    assert not cloud.marker().exists()
+
+
 def test_unpair_keeps_the_pairing_when_the_cloud_cant_remove_the_pc_unless_forced(api, monkeypatch):
     _pair_cli(api, monkeypatch)
     real = api.__call__

@@ -196,10 +196,14 @@ class Running(NotUnpaired):
     forceable = False
 
 
+UNREADABLE = ("?", "the season file can't be read")   # (unpair's word for rounds it can't count)
+
+
 class Unsent(NotUnpaired):
     def __init__(self, message: str, rounds: list[tuple[str, str]]) -> None:
-        self.rounds = rounds
-        super().__init__(message, f"{len(rounds)} round(s) aren't on RoundLocker Cloud yet")
+        self.rounds, self.unreadable = rounds, rounds == [UNREADABLE]
+        super().__init__(message, "the season file can't be read" if self.unreadable
+                         else f"{len(rounds)} round(s) aren't on RoundLocker Cloud yet")
 
 
 def enabled() -> bool:
@@ -1596,7 +1600,7 @@ def sign_in(api: str | None = None, name: str | None = None, config: str | None 
         if cancelled():
             raise Cancelled("cancelled on this PC as it was approved")
         make_profile(folder_key(rec), rec, seed)
-    return pair(store(), api or default_api(), name, prepare=prepare, **kw)
+    return pair(store(), default_api() if api is None else api, name, prepare=prepare, **kw)
 
 
 def left_behind_note(d: dict) -> str | None:
@@ -1895,7 +1899,7 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
                               "this PC's pairing changed meanwhile (it was signed out or in again elsewhere)")
         left = _local(prof)
         if left is None:
-            left = [("?", "the season file can't be read")]
+            left = [UNREADABLE]
         if left and not force:
             raise Unsent(f"Not unpaired: {len(left)} round(s) aren't on RoundLocker Cloud yet:\n{_describe(left)}\n"
                          "Let them upload (cloud upload), or pass --force to unpair and leave them on this PC only.",
