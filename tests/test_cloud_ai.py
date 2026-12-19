@@ -1639,6 +1639,24 @@ async def test_a_load_opener_superseded_as_it_waits_for_histories_isnt_written(p
         booth.store.db.close()
 
 
+async def test_the_opening_tee_read_before_its_round_starts_is_set_up_on_the_loads_hole(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        with pytest.raises(Quiet):
+            booth._check_setup_hole()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
+        assert booth.round is None and booth._load_hole
+        booth._check_setup_hole()   # (its plan made: the skip set at the tee is used up by it, not the next)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_last_closer(proxy, monkeypatch):
     from commentator.engine import paired
 

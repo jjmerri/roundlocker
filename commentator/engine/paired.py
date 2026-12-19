@@ -256,6 +256,9 @@ class PairedEngine(Engine):
         return super()._in_round() or self._load_current()
 
     def _check_setup_hole(self) -> None:
+        load = self._load_hole   # (the opening tee read before its round's start is handled: hole 1's bought)
+        if load is not None and self.ai.hole == (load[0], 1) and self.ai.ticket:
+            return
         if self.round is None or self.round.ended or self.ai.hole is None:
             raise Quiet("Waiting for the first accepted stroke")
 
