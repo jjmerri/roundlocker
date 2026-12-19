@@ -23,7 +23,7 @@ from collections import deque
 from pathlib import Path
 
 from . import appdir, changelog
-from .cloud import EXPECT_ENV, booth_config, expectation, web_booth_url, web_stats_url
+from .cloud import EXPECT_ENV, booth_config, expectation, web_billing_url, web_booth_url, web_home_url
 from .cloud import enabled as cloud_enabled
 from .config import BOOTH_NOTE, BOOTH_STOP_CODE, BOOTH_STOPPED, ROUND_STATUS, ROUND_STATUS_EVERY_S
 from .settings_files import env_value, set_commentary, set_env, set_yaml
@@ -168,6 +168,12 @@ PAIR_TEXT = ("To sign in, approve this PC on the RoundLocker website while signe
              "The page is open in your browser now; you can also open it on your phone. Check the page shows "
              "this code and this PC's fingerprint, then approve.")
 FINISH_SWITCH = "Restart RoundLocker to finish switching"
+# Paired: the tray's "Mute commentary for now", in the booth's logs while it's on (the booth looks for it).
+MUTE_FILE = "commentary-muted"
+# Paired: the menu's word on commentary, by what the booth last heard from the cloud (cloud_booth.COMMENTARY).
+COMMENTARY_SAYS = {"on": "Commentary: on", "not_in_plan": "Commentary: not in your plan",
+                   "off_bay": "Commentary: off for this bay", "unavailable": "Commentary: not available right now",
+                   None: "Commentary: checking\u2026"}
 SWITCH_PENDING = (f"The booth wasn't restarted: RoundLocker has to restart to finish switching. Choose "
                   f"\"{FINISH_SWITCH}\" in the tray menu once the round is over.")
 SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
@@ -809,6 +815,7 @@ class Booth:
         self._wanted = False
         # The booth writes this once it's up (its startup checks done): until then it's "starting".
         self.ready_file = home / "logs" / "booth-ready"
+        self.mute_file = home / "logs" / MUTE_FILE
         self.note = None          # what a starting booth is doing that takes a while, or why it stopped
         self._told = None         # the note last given by `news`
         self._started_at = 0.0
@@ -844,7 +851,8 @@ class Booth:
                 self.proc = self._popen([python_exe(), "-m", "commentator", "run"], cwd=self.home,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
                                         env={**base, "ROUNDLOCKER_FILE_LOG_ONLY": "1",
-                                             "ROUNDLOCKER_READY_FILE": str(self.ready_file), **self._expect},
+                                             "ROUNDLOCKER_READY_FILE": str(self.ready_file), **self._expect,
+                                             **({"ROUNDLOCKER_MUTE_FILE": str(self.mute_file)} if self.paired else {})},
                                         creationflags=NO_WINDOW)
             finally:
                 err.close()   # the child has its own handle
@@ -1024,6 +1032,8 @@ class Tray:
         self.version = current_version()
         self.booth = Booth(home, on_change=self._refresh, expect=expectation(paired) if cloud_enabled() else None,
                            paired=paired is not None)
+        if paired is not None:   # (a mute is for now: not past a restart)
+            self.booth.mute_file.unlink(missing_ok=True)
         self.stats_url: str | None = None
         self.update = None            # a downloaded, checked updater.Release and its file
         self.checked_at = None        # when GitHub last said this is the latest
@@ -1060,9 +1070,10 @@ class Tray:
         if s == "starting":
             return self.booth.note or "Starting the booth\u2026"
         issues = self.issues()
-        mode = "Commentary on" if self._commentary_on() else "Recording shots"
-        if self.web_settings() is not None:
-            mode += " (set on the website)"
+        if getattr(self, "cloud", None) is not None:
+            mode = "Commentary on" if self.commentary_says() == COMMENTARY_SAYS["on"] else "Recording shots"
+        else:
+            mode = "Commentary on" if self._commentary_on() else "Recording shots"
         return f"{mode} \u00b7 {len(issues)} warning{'s' * (len(issues) != 1)}" if issues else f"{mode} \u00b7 all good"
 
     def _ready_notice(self) -> str:
@@ -1086,6 +1097,51 @@ class Tray:
             return cloud_settings.parse(doc["settings"]) if doc is not None else None
         except Exception:   # (one this app can't use: config.yaml's stand, as the booth does)
             return None
+
+    def commentary(self) -> str | None:
+        """Paired: what the booth running now last heard from the cloud of commentary
+        (cloud_booth.COMMENTARY_STATES), None before it has; None self-hosted or with no booth of its own."""
+        if getattr(self, "cloud", None) is None or self.booth.state not in ("starting", "running"):
+            return None
+        from .cloud_booth import commentary
+
+        return commentary(self.cfg.log_dir, self.booth.launched)
+
+    def muted(self) -> bool:
+        return getattr(self, "cloud", None) is not None and self.booth.mute_file.exists()
+
+    def web_commentary_off(self) -> bool:
+        return (web := self.web_settings()) is not None and not web.commentary.enabled
+
+    def commentary_says(self) -> str | None:
+        """Paired: the menu's line on commentary (None with no booth of its own running)."""
+        if getattr(self, "cloud", None) is None or self.booth.state not in ("starting", "running"):
+            return None
+        state = self.commentary()
+        if state == "on" and self.web_commentary_off():
+            return "Commentary: off on the website"
+        if state == "on" and self.muted():
+            return "Commentary: muted on this PC"
+        return COMMENTARY_SAYS[state]
+
+    def mute(self, *_) -> None:
+        """Paired: commentary off on this PC till Unmute or RoundLocker restarts (the booth takes it up
+        within a second, mid-hole too); the plan's say is untouched."""
+        self.booth.mute_file.parent.mkdir(parents=True, exist_ok=True)
+        self.booth.mute_file.touch()
+        self._refresh()
+
+    def unmute(self, *_) -> None:
+        self.booth.mute_file.unlink(missing_ok=True)
+        self._refresh()
+
+    def get_commentary(self, *_) -> None:
+        if url := web_billing_url(self.cloud):
+            webbrowser.open(url)
+
+    def open_booth_settings(self, *_) -> None:
+        if url := web_booth_url(self.cloud) or web_home_url(self.cloud):
+            webbrowser.open(url)
 
     def _commentary_on(self) -> bool:
         from .config import load_config
@@ -1129,8 +1185,8 @@ class Tray:
 
     # -- actions
     def open_stats(self, *_) -> None:
-        if self.cloud is not None:   # (the cloud's stats page, if this PC's league has one)
-            if url := web_stats_url(self.cloud):
+        if self.cloud is not None:   # (RoundLocker Cloud: this PC's league, else the account's Home)
+            if url := web_home_url(self.cloud):
                 webbrowser.open(url)
             return
         if self.stats_url:
@@ -1176,13 +1232,7 @@ class Tray:
             return True
 
     def toggle_commentary(self, *_) -> None:
-        if self.web_settings() is not None:   # (paired: set on the website, config.yaml's doesn't count)
-            url = web_booth_url(self.cloud)
-            if url:
-                webbrowser.open(url)
-            self.info("The AI booth is turned on and off on the website now: in the league's booth settings"
-                      + (" (opened)." if url else ".") + " The booth takes the change up between rounds.")
-            return
+        """Self-hosted: the AI booth on or off in config.yaml (paired, the plan decides: mute instead)."""
         from .tray_ui import SETTINGS_LOCK, write_atomic
 
         path = self.home / "config.yaml"
@@ -1190,9 +1240,6 @@ class Tray:
             on = not self._commentary_on()
             write_atomic(path, set_commentary(path.read_text(encoding="utf-8"), on))
         self.settings_saved()
-        if self.cloud is not None:
-            self.restart_booth()
-            return
         if on and (gaps := self._missing_keys()):
             # Its keys aren't all there: the setup wizard picks the models and voices and takes them.
             self._asked_keys = frozenset(n.key for n in gaps)
@@ -2076,15 +2123,25 @@ class Tray:
         safe = self._safe
         return pystray.Menu(
             item(lambda _: self.status(), None, enabled=False),
-            item(lambda _: last_backup(self.cfg), None, enabled=False),
+            item(lambda _: last_backup(self.cfg), None, enabled=False, visible=lambda _: self.cloud is None),
             item(FINISH_SWITCH, safe(lambda: threading.Thread(target=safe(self.finish_switch), daemon=True).start()),
                  visible=lambda _: self.switching),
             item("Warnings", pystray.Menu(warning_items), visible=lambda _: bool(warnings())),
-            item("Open the stats page", safe(self.open_stats), default=True, enabled=lambda _: bool(self.stats_url)),
+            item("Open RoundLocker Cloud" if self.cloud else "Open the stats page", safe(self.open_stats),
+                 default=True, enabled=lambda _: bool(self.stats_url)),
             sep,
             item("Restart the booth", safe(self.restart_booth)),
             item(lambda _: "Turn the AI booth off" if self._commentary_on() else "Turn the AI booth on",
-                 safe(self.toggle_commentary)),
+                 safe(self.toggle_commentary), visible=lambda _: self.cloud is None),
+            item(lambda _: self.commentary_says() or "", None, enabled=False,
+                 visible=lambda _: self.commentary_says() is not None),
+            item("Get commentary...", safe(self.get_commentary),
+                 visible=lambda _: self.commentary_says() == COMMENTARY_SAYS["not_in_plan"]),
+            item("Turn it on on the website...", safe(self.open_booth_settings),
+                 visible=lambda _: self.commentary_says() == "Commentary: off on the website"),
+            item("Mute commentary for now", safe(self.mute),
+                 visible=lambda _: self.commentary_says() == COMMENTARY_SAYS["on"]),
+            item("Unmute commentary", safe(self.unmute), visible=lambda _: self.muted()),
             item("Test the booth...", safe(self.test_booth)),
             item("Set up the AI booth...", safe(self.setup_booth), visible=lambda _: self.cloud is None),
             sep,
@@ -2093,7 +2150,7 @@ class Tray:
             item("Set up the live stream...", safe(self.setup_live),
                  visible=lambda _: not self.cfg.live.enabled and self.cloud is None),   # (none paired)
             item("Check the screen read...", safe(self.screen_check)),
-            item("Back up now", safe(self.back_up)),
+            item("Back up now", safe(self.back_up), visible=lambda _: self.cloud is None),
             item("Create a problem report", safe(self.problem_report)),
             sep,
             item("Settings...", safe(self.settings)),
@@ -2104,13 +2161,14 @@ class Tray:
             item("More", pystray.Menu(
                 item("Set up the live stream again (OBS)...", safe(self.setup_live),
                      visible=lambda _: self.cfg.live.enabled and self.cloud is None),
-                item("Open the RoundLocker folder", safe(self.open_folder)),
+                item("Open the RoundLocker folder", safe(self.open_folder), visible=lambda _: self.cloud is None),
                 item("Open the recordings folder", safe(self.open_recordings),
                      visible=lambda _: self.cfg.live.enabled and bool(self.cfg.live.local_keep_days)),
                 item("Open logs", safe(self.open_logs)),
-                item("Edit config.yaml", safe(self.edit_config)),
-                item("Edit .env" if self.cloud else "Edit .env (API keys)", safe(self.edit_keys)),
-                item("Command prompt (roundlocker commands)", safe(self.command_prompt)),
+                item("Edit config.yaml", safe(self.edit_config), visible=lambda _: self.cloud is None),
+                item("Edit .env (API keys)", safe(self.edit_keys), visible=lambda _: self.cloud is None),
+                item("Command prompt (roundlocker commands)", safe(self.command_prompt),
+                     visible=lambda _: self.cloud is None),
             )),
             sep,
             item(lambda _: self.update_label(),
@@ -2169,8 +2227,8 @@ class Tray:
         from .stats_web import make_server
         from .store import Store
 
-        if self.cloud is not None:   # no stats page here: the cloud's, if any (open_stats)
-            self.stats_url = web_stats_url(self.cloud)
+        if self.cloud is not None:   # no stats page here: RoundLocker Cloud's (open_stats)
+            self.stats_url = web_home_url(self.cloud)
             return
         db = Path(self.cfg.db_path)
         if not db.exists():
@@ -2219,7 +2277,7 @@ class Tray:
                 threading.Thread(target=self._safe(self.ask_for_keys), daemon=True).start()
             if news := self.booth.news():
                 self.notify(news[:250])
-            now = (self.booth.state, self._light(), self.status())
+            now = (self.booth.state, self._light(), self.status(), self.commentary_says())
             if now != last:
                 last = now
                 self._refresh()

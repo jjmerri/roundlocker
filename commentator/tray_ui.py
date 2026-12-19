@@ -761,48 +761,31 @@ TABS = ["Booth", "Asides", "Chat", "API keys", "GSPro", "League", "Sharing", "Vi
 
 
 def _paired_field(keys: tuple[str, ...]) -> bool:
+    """A setting this PC keeps for itself when paired (the overlay, GSPro's log, alerts, priority):
+    the league's and booth's are set on the website (cloud_settings.owned), the services' aren't used."""
     from .cloud import CARRIED
+    from .cloud_settings import owned
     from .settings_owner import owner
 
-    return bool(keys and keys[0] in CARRIED and owner(".".join(keys[:2])) != "service"
-                and keys[:2] not in (("tts", "speed"), ("commentary", "preround")))
+    return bool(keys and keys[0] in CARRIED and owner(".".join(keys[:2])) == "pc" and not owned(keys))
 
 
 def fields_for(paired: bool) -> tuple[list, list, list]:
-    """(tabs, config fields, .env fields) the Settings window has. Paired with RoundLocker Cloud: only the
-    settings a cloud profile uses, never service routes or provider keys."""
+    """(tabs, config fields, .env fields) the Settings window has. Paired with RoundLocker Cloud: only this
+    PC's own settings, never the website's, service routes or provider keys."""
     if not paired:
         return TABS, CONFIG_FIELDS, ENV_FIELDS
     config = [f for f in CONFIG_FIELDS if _paired_field(f[2])]
-    used = {f[0] for f in config} | {"GSPro", "Advanced"}
+    used = {f[0] for f in config} | {"Booth", "GSPro", "Advanced"}
     return [t for t in TABS if t in used], config, []
 
 
-def check_paired_changes(config_changes: dict, env_changes: dict, web: bool = False) -> None:
-    """Paired with RoundLocker Cloud: ValueError for a change to anything a cloud profile doesn't keep, and
-    with booth settings kept from the website (`web`), to one of theirs (cloud_settings.owned)."""
+def check_paired_changes(config_changes: dict, env_changes: dict) -> None:
+    """Paired with RoundLocker Cloud: ValueError for a change to anything but this PC's own settings."""
     bad = [".".join(k) for k in config_changes if not _paired_field(k)]
     bad += list(env_changes)
     if bad:
-        raise ValueError("Not used while this PC is paired with RoundLocker Cloud: " + ", ".join(bad))
-    if web:
-        from .cloud_settings import owned
-
-        if site := [".".join(k) for k in config_changes if owned(k)]:
-            raise ValueError("Set on the website (the league's booth settings), not here: " + ", ".join(site))
-
-
-def web_text(web, keys: tuple[str, ...], kind: str) -> str | None:
-    """Paired, with booth settings from the website (`web`: cloud_settings.parse's): how a Settings
-    field they set shows, read-only; None for one they don't set (edited here as ever)."""
-    from .cloud_settings import owned
-
-    if not owned(keys):
-        return None
-    if keys[0] == "personas" and len(keys) > 1 and keys[1] not in web.personas:
-        return "none (not one of the website's commentators)"
-    value = config_value(web, keys)
-    return f"{('on' if value else 'off') if kind == 'bool' else field_text(kind, value)} (set on the website)"
+        raise ValueError("Set on the RoundLocker Cloud website, not here: " + ", ".join(bad))
 
 
 def _get(data: Any, keys: tuple[str, ...]) -> Any:
@@ -902,8 +885,6 @@ class SettingsWindow:
         self.paired = getattr(tray, "cloud", None) is not None
         self.tabs, config_fields, env_fields = fields_for(self.paired)
         self.cfg = load_config(self.home / "config.yaml")
-        # Paired, with booth settings from the website: theirs, shown and not edited here.
-        self.web = tray.web_settings() if self.paired and hasattr(tray, "web_settings") else None
         env_path = self.home / ".env"
         self.env_text = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
         self.win = w = tk.Toplevel(ui.root)
@@ -924,8 +905,6 @@ class SettingsWindow:
         self._gspro_tab()
         self._booth_buttons()
         for tab_name, label, keys, kind, note in config_fields:
-            if self.paired and keys == ("commentary", "enabled"):
-                note = "Uses the account's booth allowance. Off: shots and rounds are still recorded."
             self._config_row(tab_name, label, keys, kind, note)
         if not self.paired:
             self._note("API keys", "Keys stay on this PC, in .env in the RoundLocker folder. "
@@ -1001,10 +980,6 @@ class SettingsWindow:
         if kind == "heading":
             ttk.Label(f, text=label, font=("Segoe UI", 10, "bold")).grid(
                 row=r, column=0, columnspan=4, sticky="w", pady=(self._px(14), self._px(2)))
-            return
-        if self.web is not None and web_text(self.web, keys, kind) is not None:
-            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=self._px(4), padx=(0, self._px(8)))
-            ttk.Label(f, text=web_text(self.web, keys, kind), foreground="#555").grid(row=r, column=1, sticky="w")
             return
         value = config_value(self.cfg, keys)
         if kind == "list" and not isinstance(value, list):
@@ -1092,6 +1067,14 @@ class SettingsWindow:
                 side="left", padx=(self._px(6), 0))
             self._note(tab, "Set up chooses the models and voices and takes their keys; Test has each model "
                             "answer and both commentators speak. (Save or cancel changes here first.)")
+        else:
+            from .cloud import web_booth_url, web_home_url
+
+            self._note(tab, "Commentary, the commentators, asides and league settings are set on the "
+                            "RoundLocker Cloud website. These settings are for this PC only.")
+            prof = getattr(self.tray, "cloud", None)
+            if url := web_booth_url(prof) or web_home_url(prof):
+                self._link(tab, "Open them on the website", url)
 
     def _gspro_tab(self) -> None:
         import tkinter as tk
@@ -1144,12 +1127,14 @@ class SettingsWindow:
         from .tray import edit_file, open_file
 
         f, tab = self.frames["Advanced"], "Advanced"
-        self._note(tab, "Everything else is in config.yaml (each setting is explained there). "
-                        "Save or cancel this window before editing the files by hand.")
-        for text, fn in (("Edit config.yaml", lambda: edit_file(self.home / "config.yaml")),
-                         ("Edit .env" if self.paired else "Edit .env (API keys)", lambda: edit_file(self.home / ".env")),
-                         ("Open the RoundLocker folder", lambda: open_file(self.home)),
-                         ("Open logs", lambda: open_file(self.home / "logs"))):
+        buttons = [("Open logs", lambda: open_file(self.home / "logs"))]
+        if not self.paired:
+            self._note(tab, "Everything else is in config.yaml (each setting is explained there). "
+                            "Save or cancel this window before editing the files by hand.")
+            buttons[:0] = [("Edit config.yaml", lambda: edit_file(self.home / "config.yaml")),
+                           ("Edit .env (API keys)", lambda: edit_file(self.home / ".env")),
+                           ("Open the RoundLocker folder", lambda: open_file(self.home))]
+        for text, fn in buttons:
             ttk.Button(f, text=text, command=fn, width=28).grid(row=self._next(tab), column=0, sticky="w", pady=self._px(3))
 
     # -- window
@@ -1183,7 +1168,7 @@ class SettingsWindow:
             else:
                 config_changes[k] = parse_field(kind, self.labels[k], v, config_value(self.cfg, k))
         if self.paired:
-            check_paired_changes(config_changes, env_changes, self.web is not None)
+            check_paired_changes(config_changes, env_changes)
         gspro = self.gspro.get().strip()
         if not gspro and self.gspro_orig:
             raise ValueError("The GSPro folder is empty: choose GSPro's folder (or Cancel to keep it as it was).")

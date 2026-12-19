@@ -885,17 +885,27 @@ def test_the_tray_menu_keeps_the_booth_items_together_and_the_switches_in_option
     import sys
     import types
 
-    def item(text, action=None, *a, **kw):
+    CLOUD = {"Get commentary...", "Turn it on on the website...", "Mute commentary for now", "Unmute commentary"}
+
+    def item(text, action=None, *a, visible=True, **kw):
+        if text in CLOUD or callable(text) and "commentary_says" in text.__code__.co_names:
+            return None   # (the cloud's commentary items: hidden self-hosted)
         return (text, action.items if isinstance(action, Menu) else None)
 
     class Menu:
         SEPARATOR = ("---", None)
 
         def __init__(self, *items):
-            self.items = list(items)
+            self.items = [i for i in items if i is not None]
 
     class App:
         cloud, version = None, "1"
+
+        def commentary_says(self):
+            return None
+
+        def muted(self):
+            return False
 
         def __getattr__(self, name):
             return lambda *a: name

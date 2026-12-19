@@ -5,6 +5,8 @@ through failures; taken up between rounds; and nothing of it self-hosted or repl
 import asyncio
 import json
 import sys
+import time
+import types
 
 import httpx
 import pytest
@@ -616,48 +618,59 @@ def _tray(prof, monkeypatch):
     return t, opened, told
 
 
-def test_the_paired_trays_ai_switch_is_on_the_website_once_it_sets_the_booth(booth, monkeypatch):
-    prof, b = booth
-    t, opened, told = _tray(prof, monkeypatch)
-    assert t.web_settings() is None and "website" not in t.status()   # (nothing kept: config.yaml's, as before)
-    _keep(prof.logs, 1, {"commentary": {"enabled": False}}, prof.bound)
-    before = prof.config.read_text()
-    restarted = []
-    t.restart_booth = lambda *a: restarted.append(1)
-    t.toggle_commentary()
-    assert prof.config.read_text() == before and restarted == []
-    assert opened == [f"{API}/leagues/lg1/#booth"] and "on the website" in told[0]
-    assert not t._commentary_on() and t.status().startswith("Recording shots (set on the website)")
-    _keep(prof.logs, 2, {}, prof.bound)   # (on: the app's default)
-    assert t._commentary_on() and t.status().startswith("Commentary on (set on the website)")
+def test_the_paired_tray_says_what_the_plan_says_of_commentary(booth, monkeypatch):
+    from commentator import cloud_booth
 
-
-def test_paired_tray_switch_does_not_prompt_for_keys_before_website_settings(booth, monkeypatch):
     prof, _ = booth
-    own = yaml.safe_load(prof.config.read_text())
-    own["commentary"]["enabled"] = False
-    prof.config.write_text(yaml.safe_dump(own))
-    t, _, told = _tray(prof, monkeypatch)
-    restarted = []
-    t.restart_booth = lambda: restarted.append(True)
-    t.settings = lambda *a: pytest.fail("paired booth asked for provider keys")
-    t.toggle_commentary()
-    assert restarted and t._commentary_on() and not told
+    t, opened, _ = _tray(prof, monkeypatch)
+    t.booth.launched = time.time()
+    assert t.commentary_says() == "Commentary: checking\u2026" and t.status().startswith("Recording shots")
+    for state, says in (("not_in_plan", "Commentary: not in your plan"), ("off_bay", "Commentary: off for this bay"),
+                        ("unavailable", "Commentary: not available right now")):
+        cloud_booth.set_commentary(t.cfg.log_dir, state)
+        assert t.commentary_says() == says and t.status().startswith("Recording shots")
+    t.get_commentary()
+    assert opened == [f"{API}/me/billing/"]
+    cloud_booth.set_commentary(t.cfg.log_dir, "on")
+    assert t.commentary_says() == "Commentary: on" and t.status().startswith("Commentary on")
+    t.mute()
+    assert t.muted() and t.commentary_says() == "Commentary: muted on this PC" and t.status().startswith("Recording")
+    t.unmute()
+    assert not t.muted() and t.commentary_says() == "Commentary: on"
+    _keep(prof.logs, 1, {"commentary": {"enabled": False}}, prof.bound)
+    assert t.commentary_says() == "Commentary: off on the website" and t.status().startswith("Recording shots")
+    t.open_booth_settings()
+    assert opened[-1] == f"{API}/leagues/lg1/#booth"
+    t.booth.state = "stopped"
+    assert t.commentary_says() is None and t.commentary() is None
 
 
-def test_the_paired_settings_show_the_websites_settings_read_only(booth):
+def test_an_earlier_booths_word_on_commentary_and_mute_dont_carry_over(booth, monkeypatch):
+    from commentator import cloud_booth
+
+    prof, _ = booth
+    t, _, _ = _tray(prof, monkeypatch)
+    cloud_booth.set_commentary(t.cfg.log_dir, "on")
+    t.mute()
+    t.booth.launched = time.time() + 60   # (a booth started since)
+    assert t.commentary() is None
+    t2, _, _ = _tray(prof, monkeypatch)   # (RoundLocker restarted: the mute was for now)
+    assert not t2.muted() and not t2.booth.mute_file.exists()
+    started = []
+    t2.booth._popen = lambda *a, **kw: started.append(kw["env"]) or types.SimpleNamespace(poll=lambda: None)
+    t2.booth._spawn()
+    assert started[0]["ROUNDLOCKER_MUTE_FILE"] == str(t2.booth.mute_file)
+
+
+def test_the_paired_settings_keep_only_this_pcs_own(booth):
     from commentator import tray_ui
 
-    prof, b = booth
-    web = cloud_settings.parse({"commentary": {"language": "fr"}, "personas": {"pbp": {"name": "Ian", "style": "x"}}})
-    assert tray_ui.web_text(web, ("commentary", "language"), "choice:en|fr") == "fr (set on the website)"
-    assert tray_ui.web_text(web, ("commentary", "enabled"), "bool") == "on (set on the website)"
-    assert tray_ui.web_text(web, ("personas", "pbp", "name"), "str") == "Ian (set on the website)"
-    assert tray_ui.web_text(web, ("personas", "color", "name"), "str").startswith("none")
-    for keys in (("llm", "live", "model"), ("tts", "provider"), ("screen", "monitor"), ("live", "enabled")):
-        assert tray_ui.web_text(web, keys, "str") is None   # (the PC's and the service's: edited here)
-    tray_ui.check_paired_changes({("commentary", "language"): "de"}, {})   # (none kept: config.yaml's)
-    with pytest.raises(ValueError, match="Set on the website"):
-        tray_ui.check_paired_changes({("commentary", "language"): "de"}, {}, web=True)
-    with pytest.raises(ValueError, match="Not used while"):
-        tray_ui.check_paired_changes({("llm", "live", "model"): "x", ("tts", "provider"): "google"}, {}, web=True)
+    tabs, config, env = tray_ui.fields_for(True)
+    assert tabs == ["Booth", "GSPro", "Alerts", "Advanced"] and env == []
+    assert {f[2] for f in config} == {("overlay", "enabled"), ("overlay", "scale"), ("source", "type"),
+                                      ("health", "enabled"), ("process_priority",), ("max_cpu_cores",), ("perf_log",)}
+    tray_ui.check_paired_changes({("overlay", "scale"): 1.2, ("source", "type"): "gspro_log"}, {})
+    for change in ({("commentary", "language"): "de"}, {("commentary", "enabled"): False},
+                   {("llm", "live", "model"): "x"}, {("tts", "provider"): "google"}):
+        with pytest.raises(ValueError, match="Set on the RoundLocker Cloud website"):
+            tray_ui.check_paired_changes(change, {})

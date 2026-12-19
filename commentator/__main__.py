@@ -1117,13 +1117,13 @@ def _choose_mode(args):
 
 def _paired_tray(args, prof, held):
     """Paired with RoundLocker Cloud, before the tray logs or starts anything: a second launch opens the
-    pairing's own stats page on RoundLocker Cloud (none: nothing) and ends (None); the first takes the
+    pairing's own page on RoundLocker Cloud (cloud.web_home_url) and ends (None); the first takes the
     profile's lifecycle lock (held by `held`, so it isn't unpaired from under it) and returns the
     pairing as it stands once it's held (cloud.running)."""
     from . import cloud, tray
 
     if not tray.single_instance():
-        if url := cloud.web_stats_url(prof):
+        if url := cloud.web_home_url(prof):
             tray.webbrowser.open(url)
         return None
     try:

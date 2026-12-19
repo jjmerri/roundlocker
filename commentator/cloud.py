@@ -1059,6 +1059,18 @@ def web_stats_url(prof: Profile | None) -> str | None:
     return f"{prof.origin}/leagues/{league}/"
 
 
+def web_home_url(prof: Profile | None) -> str | None:
+    """RoundLocker Cloud for a pairing: its league's page (web_stats_url), else the account's Home."""
+    if prof is None or not prof.origin:
+        return None
+    return web_stats_url(prof) or f"{prof.origin}/me/"
+
+
+def web_billing_url(prof: Profile | None) -> str | None:
+    """The account's plans on RoundLocker Cloud (where commentary is bought), at its verified origin."""
+    return f"{prof.origin}/me/billing/" if prof is not None and prof.origin else None
+
+
 def web_booth_url(prof: Profile | None) -> str | None:
     """The booth settings on RoundLocker Cloud for a pairing's default league (web_stats_url's page)."""
     url = web_stats_url(prof)

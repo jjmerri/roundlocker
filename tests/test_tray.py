@@ -169,6 +169,7 @@ def test_the_booth_is_starting_until_it_says_its_ready(tmp_path):
     booth.ready_file.write_text("1")   # the last run's
     booth.start()
     assert booth.state == "starting" and started[0][1]["ROUNDLOCKER_READY_FILE"] == str(booth.ready_file)
+    assert "ROUNDLOCKER_MUTE_FILE" not in started[0][1]   # (self-hosted: config.yaml's switch, no mute)
     assert not booth.poll() and booth.state == "starting"
     booth.ready_file.write_text("1")
     assert booth.poll() and booth.state == "running"   # started from the menu: say so

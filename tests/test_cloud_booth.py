@@ -533,14 +533,11 @@ def test_the_paired_tray_has_no_stats_server_and_its_stats_opens_the_clouds_page
     del tray
 
 
-def test_the_paired_tray_with_no_cloud_stats_page_opens_nothing(api, monkeypatch):
-    from commentator import tray
-
+def test_the_paired_tray_with_no_cloud_stats_page_opens_the_accounts_home(api, monkeypatch):
     t, opened = _tray(api, monkeypatch, default=None)
     t.start_stats()
     t.open_stats()
-    assert t.stats_url is None and opened == []
-    del tray
+    assert t.stats_url == f"{API}/me/" and opened == [f"{API}/me/"]
 
 
 def test_the_paired_tray_offers_no_live_stream_and_keeps_its_mode_till_restarted(api, monkeypatch):
@@ -563,6 +560,10 @@ def test_the_paired_tray_offers_no_live_stream_and_keeps_its_mode_till_restarted
     t.menu()
     shown = {text: visible(None) if callable(visible) else visible for text, visible in items if isinstance(text, str)}
     assert shown["Set up the live stream..."] is False and shown["Open logs"] is True
+    assert "Open RoundLocker Cloud" in shown and "Open the stats page" not in shown
+    for hidden in ("Back up now", "Open the RoundLocker folder", "Edit config.yaml", "Edit .env (API keys)",
+                   "Command prompt (roundlocker commands)"):
+        assert shown[hidden] is False
     ran = []
     monkeypatch.setattr("commentator.live_stream.Obs", lambda *a, **kw: ran.append("obs"))
     monkeypatch.setattr("commentator.local_video.folder", lambda *a, **kw: ran.append("recordings"))
@@ -622,7 +623,7 @@ def test_paired_settings_offer_and_save_only_what_a_cloud_profile_keeps():
     for config_change, env_change in (({("publish", "bucket"): "b"}, {}), ({}, {"AWS_ACCESS_KEY_ID": "a"}),
                                       ({("live", "enabled"): True}, {}), ({}, {"NTFY_TOPIC": "t"}),
                                       ({("llm", "live", "model"): "x"}, {}), ({}, {"OPENAI_API_KEY": "k"})):
-        with pytest.raises(ValueError, match="paired with RoundLocker Cloud"):
+        with pytest.raises(ValueError, match="Set on the RoundLocker Cloud website"):
             tray_ui.check_paired_changes(config_change, env_change)
 
 
@@ -869,8 +870,8 @@ def test_an_update_from_the_paired_tray_restarts_shotcast_in_the_self_hosted_fol
     assert calls == [(tmp_path / "custom").resolve(), None]   # (never the cloud profile)
 
 
-@pytest.mark.parametrize("default, opens", [("lg1", [f"{API}/leagues/lg1/"]), (None, [])])
-def test_a_second_launch_while_paired_opens_the_pairings_own_stats_page_or_nothing(tmp_path, api, monkeypatch,
+@pytest.mark.parametrize("default, opens", [("lg1", [f"{API}/leagues/lg1/"]), (None, [f"{API}/me/"])])
+def test_a_second_launch_while_paired_opens_the_pairings_own_page_on_the_site(tmp_path, api, monkeypatch,
                                                                                   default, opens):
     from commentator import tray
 
@@ -1689,8 +1690,7 @@ def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, a
 
     def shown(t):
         items = list(t.menu().items)
-        return [i.text for i in items if i.visible and "RoundLocker Cloud" in str(i.text) or i.text == tray.FINISH_SWITCH
-                and i.visible]
+        return [i.text for i in items if i.visible and ("Sign" in str(i.text) or i.text == tray.FINISH_SWITCH)]
     plain = tray.Tray(home, load_config(home / "config.yaml"))
     assert shown(plain) == ["Sign in to RoundLocker Cloud..."]
     plain.switching = True
