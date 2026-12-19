@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import time
+import uuid
 from contextlib import suppress
 from contextvars import ContextVar
 
@@ -62,6 +63,8 @@ class PairedEngine(Engine):
         self._booth_wanted: tuple[str, str | None] | None = None   # a change waiting for the hole to end
         self._why: tuple[str, float] | None = None   # (why there's no booth, when asked)
         self._recheck = asyncio.Event()
+        self._signed_off = asyncio.Event()   # (clear while a round's end, its closer, is being handled)
+        self._signed_off.set()
         # Initialize off-air, not failed. Once sync answers, use the live (web-updatable) config.
         super().__init__(cfg=cfg.model_copy(update={"commentary": cfg.commentary.model_copy(update={"enabled": False})}),
                          **kwargs)
@@ -219,16 +222,16 @@ class PairedEngine(Engine):
     def _end_load(self, why: str, expired: bool = False) -> None:
         """The round a load began, backed out of (or its tee long in coming): ended, abandoned, with its
         hole 1 and its opener (its lines are its own; any still to play dropped)."""
-        uuid, course, _ = self._load_hole
+        u, course, _ = self._load_hole
         self._load_hole, self._played_setup = None, None   # (nor its players the next tee's)
         log.info("The round loaded on %s is left (%s): its hole 1 with it", course, why)
-        if self.ai.hole == (uuid, 1) and (self.round is None or self.round.ended):
+        if self.ai.hole == (u, 1) and (self.round is None or self.round.ended):
             self.ai.leave()
         self._opener_gen += 1   # (an opener still being written for it isn't aired)
         p = self._pending_opening
-        if p is not None and p.round.uuid == uuid:
+        if p is not None and p.round.uuid == u:
             self._pending_opening, self._opener_prepared_for = None, frozenset()
-        self.store.end_round(uuid, complete=False)
+        self.store.end_round(u, complete=False)
         if self._load_mark is not None and self.speech is not None and not expired:
             self.speech.drop_since(self._load_mark)
         self._load_mark = None
@@ -265,6 +268,8 @@ class PairedEngine(Engine):
         loaded, joined = self._load_hole, None
         if loaded and time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds:
             self._end_load("no tee for it", expired=True)
+            if r.uuid == loaded[0]:   # (its opener, written a moment after, taken at the tee: not its round all the same)
+                r.uuid = str(uuid.uuid4())
             loaded = None
         elif loaded:
             # The tee joins the round its load began: its record, its hole 1 and its opener.
@@ -323,9 +328,11 @@ class PairedEngine(Engine):
 
     async def _handle_round_end(self, event):
         r = self.round
+        self._signed_off.clear()
         try:
             await super()._handle_round_end(event)
         finally:
+            self._signed_off.set()
             if r and r.ended and self.round is r and self._holds(r):
                 if self.speech.is_idle():
                     self.ai.leave()
@@ -358,6 +365,8 @@ class PairedEngine(Engine):
                             slot_names: list[str] | None) -> None:
         try:
             before = self._opener_gen
+            await self._bookings_ready()
+            await self._leagues_ready()   # (its sync may bring the website's settings)
             self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
             if gen == before:
                 gen = self._opener_gen
@@ -378,6 +387,9 @@ class PairedEngine(Engine):
                 or (self._booth_wanted is not None and self._booth_wanted[0] != "on")   # (an off waiting)
                 or not (people := self._people(r))):
             return False
+        if not self._signed_off.is_set():   # (the last round's closer still being written: not the load's round's)
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._signed_off.wait(), 30)
         if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
             await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
             if (self.round is not None and not self.round.ended or not self.commentary_on

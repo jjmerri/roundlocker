@@ -1400,7 +1400,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
     booth = await _open_paired_engine(cfg)
     try:
         await booth._connect_booth()
-        newer, pick = [True], booth._pick_round
+        newer, pick, leagues = [], booth._pick_round, booth._leagues_ready
 
         def changed():   # (the website's settings changed since: taken up before the opener's written)
             if newer:
@@ -1410,10 +1410,22 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         def picked(*a, **kw):   # (as with the account's leagues)
             booth._take_up_settings()
             return pick(*a, **kw)
+
+        async def synced():   # (the account's sync bringing another revision as the load waits on it)
+            await leagues()
+            if not synced.once:
+                synced.once = newer.append(True) or True
+        synced.once = False
         monkeypatch.setattr(booth, "_take_up_settings", changed)
         monkeypatch.setattr(booth, "_pick_round", picked)
+        monkeypatch.setattr(booth, "_leagues_ready", synced)
+        booth._signed_off.clear()   # (the last round's closer still being written)
         await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await asyncio.sleep(0.05)
+        assert not proxy.tickets   # (hole 1 not bought, nor its round begun, till it's done)
+        booth._signed_off.set()
         await finish_background(booth)
+        assert synced.once
         uuid = booth._pending_opening.round.uuid
         assert proxy.tickets == [{"round_id": uuid, "seq": 1, "players": 1}] and booth._pending_opening.aired
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
@@ -1462,6 +1474,26 @@ async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struc
         await finish_background(booth)
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
         assert len(openers) == 2 and "already been played" in openers[1].content.decode()
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
+        loaded = booth._load_hole[0]
+        booth._load_hole = (loaded, "Wynn", time.monotonic() - cfg.commentary.preround_ttl_seconds - 1)
+        await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
+                                                               lie="Tee")))
+        assert booth.round.uuid != loaded and booth.store.db.execute(
+            "SELECT state FROM round_records WHERE uuid = ?", (loaded,)).fetchone()[0] == "abandoned"
     finally:
         await booth.ai.close()
         booth.store.db.close()
