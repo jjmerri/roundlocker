@@ -1258,7 +1258,8 @@ class Tray:
         booth = self.booth
         with _taking_turns(self), self._quit_lock, booth._lock:   # (the booth's own: a restart or crash can't swap it meanwhile)
             if (_restarting(self) or getattr(self, "switching", False)   # (a switch put off meanwhile)
-                    or booth.proc is not proc or booth.state not in ("starting", "running")):
+                    or booth.proc is not proc or booth.state not in ("starting", "running")
+                    or self.round_in_progress(since=getattr(booth, "launched", None)) is not False):   # (play since)
                 return False
             booth.restart()
             return True

@@ -852,16 +852,17 @@ def test_the_openrouter_setup_keeps_luna_on_direct_openai():
     assert booth_presets.keys("openrouter", "google") == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "GOOGLE_TTS_API_KEY"]
 
 
-@pytest.mark.parametrize("quitting, replaced, restarted", [
-    (False, False, [1]), (True, False, []), (False, True, [])])
+@pytest.mark.parametrize("quitting, replaced, played, restarted", [
+    (False, False, False, [1]), (True, False, False, []), (False, True, False, []), (False, False, True, [])])
 def test_a_booth_is_not_restarted_once_quit_began_or_it_changed_while_checked(tmp_path, quitting, replaced,
-                                                                            restarted):
+                                                                            played, restarted):
     import threading
 
     app = _tray(tmp_path, booth=SimpleNamespace(state="running", launched=0.0, proc=object(), _lock=threading.RLock()))
     app.booth.restart = lambda: app.restarted.append(1)
     app._quit_lock, app._stop = threading.Lock(), threading.Event()
-    app.round_in_progress = lambda since=None: False
+    asked = []
+    app.round_in_progress = lambda since=None: asked.append(1) or (played and len(asked) > 1)   # (play as it waited)
     app.restart_unchanged = lambda proc: tray.Tray.restart_unchanged(app, proc)
 
     def outside():   # (the slow Windows check, during which Quit or a restart can happen)
