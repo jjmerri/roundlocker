@@ -92,8 +92,9 @@ file by hand.
   during the course load (or, if it's still being written, the instant the tee HUD confirms the
   same course and team). If the names were never on screen, the opener is made for the last
   roster read and airs at the tee only if the tee shows exactly those players. Paired with
-  RoundLocker Cloud, the opening hole is charged at the load, even if the player backs out, and
-  if the names weren't read the opener waits for the first drive ([booth.md](booth.md)).
+  RoundLocker Cloud, a load with its names read is charged for the opening hole then, even if the
+  player backs out; without them, the charge and the opener wait for the first drive
+  ([booth.md](booth.md)).
 - **Holes in the round** come from the setup screen too: the HOLES tab's FRONT 9 and BACK 9
   boxes (both is 18 from hole 1, one is that nine), sampled every quarter second so a quick
   visit just before Play still counts. A setup that never opens the HOLES tab is taken as
