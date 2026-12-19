@@ -204,6 +204,14 @@ class Changed(Running):
     """The pairing was changed (signed out or in again) by something else meanwhile."""
 
 
+class NeedsUpdate(NotUnpaired):
+    """RoundLocker Cloud needs a newer RoundLocker to remove this PC (TooOld). `minimum`: TooOld's."""
+
+    def __init__(self, message: str, why: str, minimum: str) -> None:
+        self.minimum = minimum
+        super().__init__(message, why)
+
+
 class Rejected(NotUnpaired):
     """RoundLocker Cloud no longer accepts this PC, so it can't confirm removing it."""
 
@@ -1948,6 +1956,9 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
                 say("RoundLocker Cloud no longer accepts this PC, so removing it wasn't confirmed: remove it from "
                     "the sims on the site.")
         except CloudError as e:
+            if not force and isinstance(e, TooOld):
+                raise NeedsUpdate(f"Not unpaired: {e}. Pass --force to forget the pairing here anyway (then remove "
+                                  "this PC from the sims on the site).", str(e), e.minimum) from None
             if not force:
                 raise NotUnpaired(f"Not unpaired: {e}. Pass --force to forget the pairing here anyway (then remove "
                                   "this PC from the sims on the site).", str(e)) from None

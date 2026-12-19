@@ -1692,6 +1692,35 @@ def test_signing_out_with_rounds_the_site_turned_down_offers_to_send_them_again(
     assert cloud.marker().exists() and not api.revoked and "try sending them again" in t.ui.said[-1]
 
 
+def test_sending_turned_down_rounds_again_starts_a_booth_that_had_stopped(tmp_path, api, monkeypatch):
+    from commentator import cloud_rounds
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[0])
+    t.booth.state = "crashed"
+    u = _unsent_round(t.cloud)
+    db = cloud_rounds.connect(str(t.cloud.db))
+    db.execute("INSERT OR REPLACE INTO cloud_uploads (uuid, revision, refusals, refused_by) VALUES (?, 0, ?, ?)",
+               (u, cloud_rounds.MAX_REFUSALS, cloud_rounds._version()))
+    db.close()
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    assert events == ["stop", "start"]
+
+
+def test_signing_out_when_the_site_needs_an_update_says_to_update(tmp_path, api, monkeypatch):
+    import httpx
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[1])
+    api.hook = (lambda req: httpx.Response(426, headers={cloud.MIN_VERSION_HEADER: "9.9"}, json={})
+                if req.method == "DELETE" else None)
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    text, choices = t.ui.offered[0]
+    assert "needs RoundLocker" in text and "Check for updates" in text and choices == ["Sign out anyway", "Cancel"]
+    assert cloud.marker().exists() and not api.revoked
+
+
 def test_signing_out_of_a_pc_the_site_no_longer_accepts_doesnt_offer_to_send_its_rounds(tmp_path, api, monkeypatch):
     from commentator import cloud_rounds
     from tests.test_cloud import _unsent_round

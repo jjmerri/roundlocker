@@ -201,6 +201,10 @@ def unpair_offer(e, cut_off: bool = False) -> str:
                     "few minutes. Then sign out again.")
         return (f"RoundLocker hasn't confirmed that {n} round(s) from this PC reached your RoundLocker account. "
                 f"If you sign out now, it stops trying to send them.\n\n{send}")
+    if isinstance(e, cloud.NeedsUpdate):
+        return (f"RoundLocker Cloud needs RoundLocker {e.minimum} or later to sign this PC out. Choose Cancel and "
+                "update RoundLocker (Check for updates, in the tray menu), then sign out again.\n\nIf you sign "
+                "out anyway, this PC signs out here; then remove it from your sims on the RoundLocker website.")
     why = ("RoundLocker Cloud no longer accepts this PC" if isinstance(e, cloud.Rejected)
            else "RoundLocker couldn't reach RoundLocker Cloud to sign this PC out")
     return (f"{why}.\n\nIf you sign out anyway, this PC signs out here; then remove it from your sims on the "
@@ -287,9 +291,8 @@ def sign_in_problem(e: BaseException) -> str:
     if isinstance(e, cloud.TooOld):
         return (f"Not signed in: RoundLocker Cloud needs RoundLocker {e.minimum} or later. Update RoundLocker "
                 "(Check for updates, in the tray menu), then sign in again.")
-    if isinstance(e, cloud.CloudError):
-        return f"Not signed in: {e}."
-    return "Not signed in: something went wrong. Try again; if it keeps happening, create a problem report from the tray menu."
+    return ("Not signed in: something went wrong. Try again; if it keeps happening, create a problem report from "
+            "the tray menu.")
 
 
 def sign_in(ui, config: Path, pair=None) -> dict | None:
@@ -1953,6 +1956,7 @@ class Tray:
                         from . import cloud_rounds
 
                         cloud_rounds.retry_refused(str(self.cloud.db))
+                        was = "running"   # (the booth sends them: started again, even if it had stopped)
                         self.info("RoundLocker will try sending them again. Sign out once they've gone.")
                         return False
                     if pick != again:
