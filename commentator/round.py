@@ -176,7 +176,7 @@ class Round:
         # Online players' (on their own PCs: GSPro's log has no score line of theirs), from their strokes:
         # the stroke they holed out on, else their score to par moving between tees. Below the card.
         self.online_scores: dict[str, dict[int, int]] = {}
-        self.online_from: dict[str, dict[int, str]] = {}   # (how each was had: "holed" or "to par")
+        self.online_from: dict[str, dict[int, str]] = {}   # (how each was had: "holed", "to par" or "gimme")
         self.online_to_par: dict[str, dict[int, tuple[int, bool]]] = {}   # through hole -> (to par, own box)
         self.scorecard_seen = False
         self.hcp_scoring = False   # scored with handicaps: the scores to par on screen are net
@@ -953,24 +953,29 @@ class Round:
         self.log_scores[gspro] = scores
 
     def set_online_score(self, gspro: str, seq: int, strokes: int, how: str) -> bool:
-        """An online player's score on a hole of the round (`how`: "holed", the stroke they holed out on,
-        or "to par", their score to par moving between tees). The hole-out's stands over the score to
-        par's (an OCR read of a sign can drop). True if it changed."""
+        """An online player's score on a hole of the round (`how`: "holed", the stroke they holed out on;
+        "to par", their score to par moving between tees; or "gimme", one more than their last stroke on a
+        hole they've left without holing out). The hole-out's stands over the others (an OCR read of a sign
+        can drop), and the score to par's over the gimme's (a stroke of theirs may have gone unseen). True
+        if it changed."""
         if not 1 <= seq <= self.holes or strokes < 1:
             return False
         had, was = self.online_scores.get(gspro, {}).get(seq), self.online_from.get(gspro, {}).get(seq)
+        rank = {"gimme": 0, "to par": 1, "holed": 2}
         if had == strokes:
-            if how == "holed" and was != "holed":
-                self.online_from[gspro][seq] = "holed"   # (confirmed: no longer only their score to par's)
+            if rank.get(how, 0) > rank.get(was, 0):
+                self.online_from[gspro][seq] = how   # (confirmed by the better evidence)
             return False
-        if had is not None and was == "holed" and how != "holed":
-            log.info("Round %s: %s's score to par says %s on %s, the hole-out %s: keeping the hole-out's",
-                     self.id, gspro, strokes, self.hole_name(seq), had)
+        if had is not None and rank.get(was, 0) > rank.get(how, 0):
+            if was == "holed":
+                log.info("Round %s: %s's score to par says %s on %s, the hole-out %s: keeping the hole-out's",
+                         self.id, gspro, strokes, self.hole_name(seq), had)
             return False
         self.online_scores.setdefault(gspro, {})[seq] = strokes
         self.online_from.setdefault(gspro, {})[seq] = how
         log.info("Round %s: %s scored %s on %s (an online player's, from %s)", self.id, gspro, strokes,
-                 self.hole_name(seq), "the stroke they holed out on" if how == "holed" else "their score to par")
+                 self.hole_name(seq), {"holed": "the stroke they holed out on", "to par": "their score to par",
+                                       "gimme": "a gimme after their last stroke"}.get(how, how))
         return True
 
     def drop_online(self, gspro: str) -> None:
@@ -988,7 +993,7 @@ class Round:
             del self.online_from[gspro][seq]
             self.online_scores.get(gspro, {}).pop(seq, None)
             log.info("Round %s: %s's score on %s from %s dropped", self.id, gspro, self.hole_name(seq),
-                     "their score to par" if how == "to par" else "their hole-out")
+                     {"to par": "their score to par", "gimme": "a gimme"}.get(how, "their hole-out"))
 
     def drop_online_to_par_from(self, seq: int) -> None:
         """Online players' scores to par read through hole `seq` or later, and the scores had from them,
@@ -1142,7 +1147,7 @@ class Round:
             score = self.card_score(side, seq)
             picked = self.was_picked_up([*side.gspro, *side.players], seq)
             if score is None and self.plays(side, seq):   # a hole they left mid-way: unscored
-                score = None if unsure else _score_from_shots(recs, numbers, green)   # (unsure: not known)
+                score = None if unsure else _score_from_shots(recs, numbers, green, own)   # (unsure: not known)
             # The closer is pre-built before the final putt drops, branched by the score this side
             # might finish the last hole on; `final_override` supplies that hypothetical last-hole
             # score so the branch's whole-round totals are right for it.
@@ -1318,9 +1323,9 @@ class Round:
                 score = self.card_score(side, seq)   # a shared ball: everyone's score is the team's
             picked = self.was_picked_up([*gspro, player], seq)
             if score is None and all(self.playing(g, seq) for g in gspro):   # a hole they left mid-way: unscored
-                score = None if unsure else _score_from_shots(recs, numbers, green) if not hole else \
+                score = None if unsure else _score_from_shots(recs, numbers, green, own) if not hole else \
                     _score_from_shots(hole, sorted({r.shot_number for r in hole if r.shot_number}),
-                                      [r for r in hole if r.lie_before == "green"])   # (an online player's: every stroke)
+                                      [r for r in hole if r.lie_before == "green"], own)   # (an online player's: every stroke)
             if score is not None:
                 stats.scores[seq] = score
                 stats.gross += score
@@ -2056,10 +2061,12 @@ def _renumbered(recs: list) -> list:
     return out
 
 
-def _score_from_shots(recs: list, numbers: list, green: list) -> int | None:
+def _score_from_shots(recs: list, numbers: list, green: list, online: bool = False) -> int | None:
     """A hole's score with no card or log number for it, from the strokes seen. The last one's outcome
     (from GSPro's log) settles it: holed, or a conceded tap-in after it, which GSPro counts but nobody
-    hits. Without one, the last putt seen is taken as holed (an online player's known missed isn't)."""
+    hits. Without one, the last putt seen is taken as holed; not for an `online` player's own ball (GSPro's
+    log has their ball dropping: one it didn't was given or missed, and their gimme is settled as they
+    leave). A side with this PC's player in it isn't one."""
     if not numbers:
         return None
     last = max((r for r in recs if r.shot_number), key=lambda r: r.shot_number)
@@ -2068,6 +2075,8 @@ def _score_from_shots(recs: list, numbers: list, green: list) -> int | None:
         return numbers[-1] + 1
     if getattr(last, "online", False) and (outcome == "missed" or PENALTY_TAGS & set(last.tags or ())):
         return None   # (an online player's putt known missed or in the water, the hole left before their next)
+    if online and outcome != "holed":
+        return None   # (their last stroke not known holed or given: unscored, not one short)
     if outcome == "holed" or green:
         return numbers[-1]
     return None

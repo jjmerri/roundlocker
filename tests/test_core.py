@@ -1539,6 +1539,9 @@ def test_hud_parsers_on_real_ocr_output():
     assert parse_player_box(["Mixtape_Golf", "E", "Shot 1", "359.1 YDS", "5.0YDS"])["score_to_par"] == "E"
     # On the tee the score is bare, not bracketed: "+4" was read as no score at all.
     assert parse_player_box(["Drew", "+4", "Shot 1", "504.7 YDS", "OFT 4"])["score_to_par"] == "+4"
+    # A skins game adds the skins won to it.
+    assert parse_player_box(["Tacobill", "+2/5", "Shot 1", "380 YDS", "OFT 4"])["score_to_par"] == "+2"
+    assert parse_player_box(["Tacobill", "3rd (-1/2)", "Shot 3", "10 FT 8"])["score_to_par"] == "-1"
     assert parse_player_box(["Dan -1", "Shot 1", "300.6 YDS", "5.0 YDS"])["score_to_par"] == "-1"
     assert parse_player_box(["Mixtape_Golf", "3rd (E)", "Shot 3", "10 FT 8", "OFT O"])["to_pin"] == "10 feet 8 inches"
     assert parse_player_box(["MyGolfQuest", "2nd (E)", "Shot 2", "98.2 m", "50"])["to_pin"] == "98.2 metres"
@@ -9040,9 +9043,10 @@ def test_an_online_players_score_to_par_on_the_tees_gives_their_hole_scores_unle
     assert r.online_scores["Bsizzle"] == {1: 5, 2: 4}
     assert r.score_of("Tacobill", 1) is None   # this PC's player: their log has their scores
     # Their own box read on their tee stands over the board's; one that gives no score takes it back,
-    # and hole 1's from the reading before it (which of the two was misread can't be told).
+    # and hole 1's from the reading before it (which of the two was misread can't be told). Hole 1 still
+    # has its gimme (four strokes, the last not holed, and they've left it); hole 2 they haven't left.
     e._note_online_setup(Hud(shot_number=1, score_to_par="+9", to_pin="380 yards", lie="tee"), "Bsizzle")
-    assert not r.online_scores["Bsizzle"]
+    assert r.online_scores["Bsizzle"] == {1: 5} and r.online_from["Bsizzle"][1] == "gimme"
     # A handicap round's scores to par are net: those scores go, and no more are had from them.
     e.gspro.apply(next(iter(parse_events("HCP: 1 stroke adjusted\n"))))
     shot("Bsizzle", 3, 5, putt=True)
@@ -9051,9 +9055,8 @@ def test_an_online_players_score_to_par_on_the_tees_gives_their_hole_scores_unle
     e._online_holed(holed)
     r.seq = 4
     e._note_online_setup(Hud(shot_number=1, score_to_par="+4", to_pin="380 yards", lie="tee"), "Bsizzle")
-    assert r.hcp_scoring and r.online_scores["Bsizzle"] == {3: 6}
-    # The putt conceded off hole 1's net score is taken back.
-    assert e.state.shots[1].outcome is None and not e._online_concedes
+    assert r.hcp_scoring and r.online_scores["Bsizzle"] == {1: 5, 2: 3, 3: 6}   # (hole 2's gimme: they've left it)
+    assert r.online_from["Bsizzle"][1] == "gimme" and e.state.shots[1].outcome == "conceded"
 
 
 async def test_an_online_players_score_to_par_read_on_a_misread_hole_change_goes_when_its_taken_back(tmp_path):
@@ -9944,7 +9947,8 @@ def test_an_online_players_unscored_hole_counts_the_putt_played_after_one_known_
     shot("Bsizzle", 1, 2)
     missed = shot("Bsizzle", 1, 3, putt=True)
     missed.outcome, missed.lie_before = "missed", "green"
-    shot("Bsizzle", 1, 3, putt=True).lie_before = "green"   # played after it, its number read stale; no card read
+    last = shot("Bsizzle", 1, 3, putt=True)   # played after it, its number read stale; no card read
+    last.lie_before, last.outcome = "green", "holed"
     r.stats_through = 1
     assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).scores == {1: 4}
     assert r.player_stats("Bsizzle", e.state.shots).scores == {1: 4}
@@ -10195,7 +10199,8 @@ def test_an_online_players_unscored_hole_counts_their_strokes_under_either_name(
     shot("Bsizzle", 1, 1)
     shot("Bsizzle", 1, 2)
     shot("Bsizzle", 1, 3, putt=True).lie_before = "green"
-    shot("Bob", 1, 3, putt=True).lie_before = "green"   # played after it, its number read stale; no card read
+    last = shot("Bob", 1, 3, putt=True)   # played after it, its number read stale; no card read
+    last.lie_before, last.outcome = "green", "holed"
     r.stats_through = 1
     assert r.player_stats("Bsizzle", e.state.shots).scores == r.player_stats("Bob", e.state.shots).scores == {1: 4}
 
@@ -10211,13 +10216,55 @@ def test_an_online_shamble_players_approach_with_its_number_unread_doesnt_say_wh
     assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 0)
 
 
+def test_an_online_players_hole_left_without_holing_out_scores_the_gimme_after_their_last_stroke(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True)   # stopped by the hole, no drop in GSPro's log
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None   # they may putt again yet
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).scores == {}   # not taken as holed: one short
+    shot("Bsizzle", 2, 1)
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 4 and r.online_from["Bsizzle"][1] == "gimme"
+    assert (4, "conceded", True) in got
+    # Their score to par stands over it (a stroke of theirs may have gone unseen), and a hole-out over both.
+    r.set_online_score("Bsizzle", 1, 5, "to par")
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 5 and r.online_from["Bsizzle"][1] == "to par"
+    # None on a hole they left mid-way.
+    del r.online_scores["Bsizzle"][1], r.online_from["Bsizzle"][1]
+    r.left["Bsizzle"] = 0
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None
+
+
+async def test_a_late_hole_change_keeps_an_online_players_strokes_from_before_their_tee_shot(tmp_path):
+    from commentator.models import HoleChangeEvent
+    e, r, shot, _ = _online_round(tmp_path)
+    r.start_hole_assumed = False
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    putt.outcome = "holed"
+    tee = shot("Bsizzle", 1, 1)   # hole 2's, filed under hole 1: the hole change came late
+    second = shot("Bsizzle", 1, 1)   # its number read stale: no tee shot
+    second.lie_before = "fairway"
+    other = shot("Mcbain", 1, 4, putt=True)   # one with no tee shot among them moves with the rest
+    await e._correct_hole(HoleChangeEvent(previous=None, current="Hole 2 Par 3", course="X", correction="log"))
+    assert r.seq == 2 and [x.hole_seq for x in e.state.shots] == [1, 1, 2, 2, 2]
+    assert tee.hole_seq == second.hole_seq == other.hole_seq == 2 and putt.hole_seq == 1
+
+
 def test_an_online_players_hole_played_under_their_other_name_is_scored_from_the_shots_under_either(tmp_path):
     e, r, shot, _ = _online_round(tmp_path)
     shot("Tacobill", 1, 1, online=False)
     r.roster["Bsizzle"] = "Bob"
     shot("Bsizzle", 1, 1)
     shot("Bsizzle", 1, 2)
-    shot("Bsizzle", 1, 3, putt=True).lie_before = "green"   # no card read
+    last = shot("Bsizzle", 1, 3, putt=True)   # no card read
+    last.lie_before, last.outcome = "green", "holed"
     shot("Bob", 2, 1)
     r.stats_through = 1
     assert r.player_stats("Bob", e.state.shots).scores == r.player_stats("Bsizzle", e.state.shots).scores != {}

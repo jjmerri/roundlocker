@@ -16,7 +16,7 @@ from .. import round_file
 from ..facts import _to_par_value, to_yards
 from ..hud import Hud
 from ..models import HoleChangeEvent, when_aired
-from ..round import PENALTY_TAGS, TEAM_BALL, _penalty_unsure
+from ..round import PENALTY_TAGS, TEAM_BALL, _penalty_unsure, _rest_lie
 from ..sources import gspro_files
 from ..state import ShotRecord
 from ..sources.club_feeds import SAME_BALL_MPH
@@ -77,6 +77,8 @@ class ResultsMixin:
                     return h + 1
                 return x.log_hole
             kept = [x for x in moved if (h := played_on(x)) is not None and h < new_hole]
+        if new_seq > old_seq:
+            kept += self._online_before_tee(r, moved)
         if m := re.match(r"Hole (\d+)", event.current):
             kept += [x for x in filed if on[x.shot_id] != int(m.group(1))]
             moved += [x for x in filed if on[x.shot_id] == int(m.group(1))]
@@ -111,6 +113,23 @@ class ResultsMixin:
             self._settle_online_concedes(r)
         except Exception:
             log.exception("Round %s: online players' scores after the hole moved", r.id)
+
+    def _online_before_tee(self, r, shots: list[ShotRecord]) -> list[ShotRecord]:
+        """Of shots going to the next hole, an online player's struck before their own tee shot on it: the
+        hole before's (GSPro's log has no hole for them, with no score line of theirs, so a hole change
+        found late would take their last putts with it). None of theirs without that tee shot among them."""
+        online = self._online_players(r)
+        by: dict[str, list[ShotRecord]] = {}
+        for x in sorted(shots, key=lambda x: (x.impact_seq is None, x.impact_seq or 0)):
+            if x.online and x.player in online:
+                by.setdefault(self._online_gspro(r, x.player) or x.player, []).append(x)
+        out = []
+        for xs in by.values():
+            tee = max((i for i, x in enumerate(xs) if x.shot_number == 1 and not x.mulligan
+                       and (x.lie_before or "tee").lower() == "tee"), default=None)   # (not a stale "1")
+            if tee:
+                out += xs[:tee]
+        return out
 
     def _sync_scramble(self) -> None:
         """GSPro's log shows a scramble once it copies the first picked ball onto a teammate (after
@@ -946,6 +965,30 @@ class ResultsMixin:
             return 0
         return n + bool(last.outcome == "missed" or (last.shot_id is not None and self._set_up_for(r, last.shot_id, g)))
 
+    def _online_gimme(self, r, g: str, seq: int, x: ShotRecord) -> int | None:
+        """An online player's score on a hole they've left with their last stroke on it (`x`) not holed:
+        one more than it, the gimme GSPro gave them (it logs no line for theirs, but does log their ball
+        dropping, re-played here). None while they may play on (no stroke of theirs on a later hole, nor
+        GSPro's round complete), or with a stroke of theirs unseen (their last set up for again or known
+        missed), a penalty, a shared ball, or the hole one they left mid-way."""
+        if g not in r.roster or not r.playing(g, seq) or not x.online or x.shot_id is None \
+                or x.outcome in ("holed", "missed") \
+                or r.player_format(x.player) in TEAM_BALL or self._set_up_for(r, x.shot_id, g) \
+                or self._online_penalized(r, g, seq, x):
+            return None
+        lie = _rest_lie(x)
+        if (given := self._online_concedes.get(x.shot_id)) and (before := given[3]) is not None:
+            lie = before[0] or before[3]   # (where it stopped before a putt given it made that the green)
+        if not (x.shot.is_putt or (lie or "green").lower() == "green"):
+            return None   # (known to have stopped off the green: not in the gimme circle)
+        k = self._online_strokes(r, g, seq)
+        if not k or (k == 1 and self._balls_copied(r)):
+            return None
+        on = not (r.log_complete and seq == r.seq) and not any(
+            y.round_id == r.id and not y.mulligan and y.player and (y.hole_seq or 0) > seq
+            and (self._online_gspro(r, y.player) or y.player) == g for y in self.state.shots)
+        return None if on else k + 1
+
     def _online_penalized(self, r, g: str, seq: int, x: ShotRecord) -> bool:
         """An online player's last stroke on a hole that found water or went out of bounds, or a hole picked
         up: a score one more than it is the penalty's (or the maximum's), not a conceded putt. Nor is one
@@ -1013,6 +1056,15 @@ class ResultsMixin:
                         del seen[t]   # (read off a hole whose shots have all gone to another player since)
                     holes = set(r.online_from.get(g, {})) | {k for t in seen for k in (t, t + 1)}
                     self._online_to_par_scores(r, g, sorted(k for k in holes if k <= r.holes))
+        # (after the setups and scores to par are settled: a gimme is had only where neither says more)
+        gimmes = {k: n for k, x in last.items() if (n := self._online_gimme(r, *k, x)) is not None}
+        for g, how in list(r.online_from.items()):
+            for seq in [q for q, h in how.items() if h == "gimme"]:
+                if gimmes.get((g, seq)) != r.online_scores.get(g, {}).get(seq):
+                    r.drop_online_score(g, seq, "gimme")
+        for (g, seq), n in gimmes.items():
+            if r.online_from.get(g, {}).get(seq) is None:   # (a hole-out or score to par of theirs stands over it)
+                self._online_post(r, g, seq, n, "gimme")
         for shot_id, (x, g, seq, before, given) in list(self._online_concedes.items()):
             if x.round_id != r.id or x.outcome != "conceded":
                 del self._online_concedes[shot_id]

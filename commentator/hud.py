@@ -28,7 +28,7 @@ LIES = ("deep rough", "semi rough", "pine straw", "cart path", "fairway", "rough
 # lose the elevation arrow between them ("5ft 5 ▼0ft 0" as "5ft 50ft 0"), hence a single inch digit
 # when the next is the elevation's.
 DISTANCE = re.compile(r"(\d+(?:\.\d+)?)\s*(m|yds?|ft)(?![a-z])(?:(?<=ft)\s*(1[01]|\d)(?!\s*ft\b))?", re.IGNORECASE)
-SCORE = re.compile(r"\((E|[+-]\d+)\)")
+SCORE = re.compile(r"\((E|[+-]\d+)(?:/\d+)?\)")   # (a skins game adds the skins won: "+2/5")
 SHOT = re.compile(r"\bshot\s*(\d+)", re.IGNORECASE)
 PAR = re.compile(r"\bpar\s*(\d)", re.IGNORECASE)
 HOLE = re.compile(r"\bhole\s*(\d{1,2})\b", re.IGNORECASE)
@@ -145,9 +145,9 @@ def parse_player_box(items: list[str]) -> dict:
     else:
         # On the tee GSPro shows the score bare ("+4", "E"), not in brackets after a stroke ordinal.
         head = text[:m.start()] if (m := SHOT.search(text)) else text
-        if (words := head.split()) and SCORE_BADGE.match(words[-1]):
-            out["score_to_par"] = words[-1]
-        elif badge := next((t.strip() for t in items if SCORE_BADGE.match(t.strip())), None):
+        if (words := head.split()) and (b := SCORE_BADGE.match(words[-1])):
+            out["score_to_par"] = b.group(1)
+        elif badge := next((b.group(1) for t in items if (b := SCORE_BADGE.match(t.strip()))), None):
             out["score_to_par"] = badge  # 3.59: the bare score sits on the name bar
     # The first distance after "Shot N" is to the pin; the second is elevation.
     after_shot = text[m.end():] if (m := SHOT.search(text)) else text
@@ -400,7 +400,7 @@ def _rows(items: list[OcrItem]) -> list[list[OcrItem]]:
     return [sorted(r, key=lambda i: i.x) for r in rows]
 
 
-SCORE_BADGE = re.compile(r"^(E|[+-]\d+)$")
+SCORE_BADGE = re.compile(r"^(E|[+-]\d+)(?:/\d+)?$")   # (a skins game adds the skins won: "+2/5")
 LIE_CELL = re.compile(r"(?:{0})(?:\s+(?:{0}))*".format("|".join(re.escape(lie) for lie in (*LIES, "deep", *SHORT_LIES))))
 
 
@@ -431,7 +431,7 @@ def parse_others(items: list[OcrItem]) -> list[OtherPlayer]:
         name = next((t for t in names if not is_lie_cell(t)), None)
         if name is None and names and not (distance and pending):
             name = names[0]
-        score = next((t for t in texts if SCORE_BADGE.match(t)), None)
+        score = next((b.group(1) for t in texts if (b := SCORE_BADGE.match(t))), None)
         if name and not distance:
             pending = (name, score)
             continue
