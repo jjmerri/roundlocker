@@ -1234,7 +1234,7 @@ def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path,
     ui = _Ui()
     t.__dict__.update(info=ui.info, notify=ui.info, _refresh=lambda: None, quit=lambda: quit_.append(1),
                       switching=False, home=tmp_path / "profile", launch_home=tmp_path / "self-hosted", cloud=None,
-                      _quit_lock=threading.Lock(), _stop=threading.Event())
+                      _quit_lock=threading.Lock(), _stop=threading.Event(), _relaunched=False)
     assert tray.Tray.finish_switch(t, "Signed in.") is False
     assert t.switching and relaunched == quit_ == []
     assert ui.said == [f"Signed in. RoundLocker has to restart to switch, and it won't while a round is in progress. "
@@ -1242,6 +1242,7 @@ def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path,
     t.round_in_progress = lambda since=None: False   # (the round's over: the menu's item)
     assert tray.Tray.finish_switch(t) is True
     assert relaunched == [(tmp_path / "self-hosted", os.getpid())] and quit_ == [1]
+    assert tray.Tray.finish_switch(t) is False and len(relaunched) == 1   # (one restart)
 
 
 def test_restarting_itself_starts_the_same_tray_with_the_environment_it_was_started_in(tmp_path, monkeypatch):
@@ -1382,6 +1383,17 @@ def test_a_sign_out_that_doesnt_go_through_starts_no_booth_once_roundlocker_is_q
     with cloud.running(t.cloud, "tray"):
         assert t._unpair() is False
     assert events == ["stop"] and cloud.marker().exists()
+
+
+def test_a_booth_that_wont_stop_for_a_sign_out_is_started_again(tmp_path, api, monkeypatch):
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True])
+
+    def stuck():
+        raise OSError("access denied")
+    t.booth.stop = stuck
+    with cloud.running(t.cloud, "tray"), pytest.raises(OSError):
+        t._unpair()
+    assert events == ["start"] and cloud.marker().exists()
 
 
 def test_a_cancel_as_the_pc_is_approved_keeps_no_pairing(tmp_path, api, monkeypatch):

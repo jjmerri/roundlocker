@@ -162,8 +162,9 @@ MODES = [
     ("Self-hosted (your PC, your own setup)",
      "RoundLocker runs on your PC with your own setup, and no RoundLocker account. Your league file and stats "
      "are kept on this PC; you can publish the stats page and live stream to your own AWS account. "
-     "Commentary needs your own AI provider keys, paid to those providers. Free for personal and other "
-     "noncommercial use only: not for a venue that charges for play.",
+     "The default commentary setup needs your own AI provider keys, paid to those providers; fully local "
+     "setups need none. Free for personal and other noncommercial use only: not for a venue that charges "
+     "for play.",
      "Use it self-hosted"),
 ]
 MODE_FOOTER = "You can switch later from the tray. Rounds don't move between the two."
@@ -173,8 +174,9 @@ PAIR_TEXT = ("To sign this PC in, open this page on a phone or computer signed i
 FINISH_SWITCH = "Restart RoundLocker to finish switching"
 SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
                 "This PC leaves your account on the site. The cloud leagues, history and booth settings kept on "
-                "this PC are deleted (and any earlier sign-in's copy whose rounds are all on RoundLocker Cloud); "
-                "this sign-in's season file, backups and logs stay.\n\n"
+                "this PC are deleted; this sign-in's season file, backups and logs stay. Any earlier sign-in's "
+                "folder whose rounds are all on RoundLocker Cloud is deleted whole: its season file (practice "
+                "included), backups and logs.\n\n"
                 "RoundLocker then runs self-hosted, with your own setup as it was. It restarts to switch.")
 UNPAIR_WAIT_S = 15   # signing out: how long the booth just stopped has to let go of the pairing
 
@@ -976,6 +978,7 @@ class Tray:
         self._live_setup = threading.Lock()
         self._cloud_busy = threading.Lock()   # (signing in or out: one at a time)
         self.switching = False   # paired or unpaired since it started: the switch waits for a restart
+        self._relaunched = False
         self.publisher = AutoPublisher(self._publish_command, home, PUBLISH_AFTER_EDIT_S)
 
     def _publish_command(self) -> list[str] | None:
@@ -1763,19 +1766,19 @@ class Tray:
             return "another booth is running on this PC, and its rounds can't be seen from here"
         if outside is None:
             return "Windows couldn't say whether another booth is running"
+        obs = self.obs_live()   # (the slow looks first: the round's is the last, just before acting on it)
+        if obs:
+            return "the live stream is on"
+        if obs is None:
+            return "OBS is open and didn't say whether it's streaming"
+        if not self.surely_off_air():
+            return "the live stream is on"
         if booth.state in ("starting", "running"):
             now = self.round_in_progress(since=booth.launched)
             if now:
                 return "a round is in progress"
             if now is None:
                 return "the booth hasn't said yet whether a round is in progress"
-        if not self.surely_off_air():
-            return "the live stream is on"
-        obs = self.obs_live()
-        if obs:
-            return "the live stream is on"
-        if obs is None:
-            return "OBS is open and didn't say whether it's streaming"
         return None
 
     def obs_live(self) -> bool | None:
@@ -1804,12 +1807,13 @@ class Tray:
             self.info(f"{done} RoundLocker has to restart to switch, and it won't while {why}. Choose "
                       f"\"{FINISH_SWITCH}\" in the tray menu once that's over.".strip())
             return False
-        with self._quit_lock:
-            if self._stop.is_set():
+        with self._quit_lock:   # (one restart, and none once Quit has begun)
+            if self._stop.is_set() or self._relaunched:
                 return False
-        log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
-                 "from" if getattr(self, "cloud", None) is not None else "to")
-        relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+            log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
+                     "from" if getattr(self, "cloud", None) is not None else "to")
+            relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+            self._relaunched = True
         if done:
             self.notify(f"{done} RoundLocker is restarting.")
         self.quit()
@@ -1858,11 +1862,11 @@ class Tray:
             self.info(f"Not signed out: {why}. Sign out once that's over.")
             return False
         was, force, out = self.booth.state, False, False
-        with self._quit_lock:
-            if self._stop.is_set():
-                return False
-            self.booth.stop()
         try:
+            with self._quit_lock:
+                if self._stop.is_set():
+                    return False
+                self.booth.stop()
             while not out:
                 try:
                     cloud.unpair(self.cloud, cloud.store(), force, say=lambda text: log.info("Sign-out: %s", text),
