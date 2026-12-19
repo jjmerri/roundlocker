@@ -450,7 +450,7 @@ def test_start_the_live_stream_starts_obs_when_it_isnt_running(tmp_path, monkeyp
     from commentator import live_stream, obs_setup, tray
     from commentator.live_stream import ObsError
 
-    calls = []
+    calls, seen = [], []
 
     class Obs:
         running = False
@@ -465,6 +465,7 @@ def test_start_the_live_stream_starts_obs_when_it_isnt_running(tmp_path, monkeyp
 
         def start(self):
             calls.append("start")
+            seen.append(getattr(app, "_stream_starts", 0))   # (an idle install looking as it starts)
 
     monkeypatch.setattr(live_stream, "Obs", Obs)
     monkeypatch.setattr(live_stream, "launch_obs", lambda exe: calls.append("launch") or True)
@@ -484,6 +485,7 @@ def test_start_the_live_stream_starts_obs_when_it_isnt_running(tmp_path, monkeyp
     monkeypatch.setattr(tray.threading, "Thread", lambda target, args, **kw: SimpleNamespace(start=lambda: target(*args)))
     tray.Tray.toggle_live(app)
     assert calls == ["launch", "start"] and len(errors) == 1 and "recordings folder" in notes[-1]
+    assert app._stream_starts != seen[0]   # (so it doesn't install over the stream just started)
 
 
 def test_a_run_of_edits_on_the_local_page_publishes_once_after_the_last(tmp_path):

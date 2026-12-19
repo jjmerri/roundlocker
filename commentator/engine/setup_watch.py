@@ -654,6 +654,10 @@ class SetupWatchMixin:
                 # (paired: the same of the account's leagues, and week)
                 and not self._league_mismatch(p.round))
 
+    def _load_passed(self) -> bool:
+        """Paired: the load being prepared was backed out of, or its tee came, during the waits."""
+        return False
+
     async def _prepare_speculative_round(self, course: str, names: list[str], air: bool = True,
                                          gen: int | None = None, slot_names: list[str] | None = None,
                                          guessed: bool = False) -> None:
@@ -669,6 +673,8 @@ class SetupWatchMixin:
             return
         await self._bookings_ready()
         await self._leagues_ready()
+        if self._load_passed():
+            return
         entry, practice = self._pick_round(names, course)
         is_league = practice is None
         # Say the league's name for the course, not GSPro's (e.g. Wentworth, not Balsams Panorama), and

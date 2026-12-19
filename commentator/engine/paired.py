@@ -424,12 +424,13 @@ class PairedEngine(Engine):
         except Exception:
             log.exception("Preparing the early opener failed")
 
-    async def _opening_ready(self, r: Round) -> bool:
+    def _load_passed(self) -> bool:
         gen = self._load_gen.get()
+        return gen is not None and gen != self._opener_gen or (self.round is not None and not self.round.ended)
 
+    async def _opening_ready(self, r: Round) -> bool:
         def gone() -> bool:   # (backed out of, the tee come, or commentary off)
-            return (gen is not None and gen != self._opener_gen or not self.commentary_on
-                    or (self.round is not None and not self.round.ended)
+            return (self._load_passed() or not self.commentary_on
                     or (self._booth_wanted is not None and self._booth_wanted[0] != "on"))   # (an off waiting)
         if gone() or not (people := self._people(r)) or not await self._closer_done() or gone():
             return False

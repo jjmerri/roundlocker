@@ -1646,6 +1646,28 @@ async def test_a_load_joined_by_other_guests_is_the_tees_players_round(proxy, mo
         booth.store.db.close()
 
 
+async def test_a_load_backed_out_of_in_its_league_wait_picks_nothing(proxy, monkeypatch):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        waits, picks = [], []
+
+        async def ready():
+            waits.append(1)
+            if len(waits) == 2:   # (the second wait, the tee's round decided meanwhile)
+                booth._opener_gen += 1
+        monkeypatch.setattr(booth, "_leagues_ready", ready)
+        monkeypatch.setattr(booth, "_pick_round", lambda *a: picks.append(a))
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert len(waits) == 2 and not picks and booth._load_hole is None
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False}, commentary={"preround": True})

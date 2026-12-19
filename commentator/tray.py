@@ -1468,7 +1468,10 @@ class Tray:
         with _taking_turns(self):
             if not _restarting(self):
                 self._stream_starts = getattr(self, "_stream_starts", 0) + 1   # (an idle install looking: not now)
-                obs.start()
+                try:
+                    obs.start()
+                finally:   # (nor one that looked while OBS was starting)
+                    self._stream_starts += 1
                 return True
         self.notify(STREAM_NOT_STARTED)
         return False
