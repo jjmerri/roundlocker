@@ -1289,6 +1289,9 @@ def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path,
     assert ui.said == [f"Signed in. RoundLocker has to restart to switch, and it won't while a round is in progress. "
                        f"Once that's over, choose \"{tray.FINISH_SWITCH}\" in the tray menu."]
     t.round_in_progress = lambda since=None: False   # (the round's over: the menu's item)
+    t._installing = True   # (an update installing: it restarts RoundLocker itself)
+    assert tray.Tray.finish_switch(t) is False and relaunched == quit_ == []
+    t._installing = False
     assert tray.Tray.finish_switch(t) is True
     assert relaunched == [(tmp_path / "self-hosted", os.getpid())] and quit_ == [1]
     assert tray.Tray.finish_switch(t) is False and len(relaunched) == 1   # (one restart)

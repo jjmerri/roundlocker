@@ -302,6 +302,15 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
         tray.Tray.apply_update(app)
     assert order == ["stop", ("installing", True)] and app.booth.state == "other"
 
+    def stuck():
+        raise OSError("access denied")
+    app.booth.stop = stuck   # (the booth wouldn't stop: no install, and nothing left held back)
+    order.clear()
+    with pytest.raises(OSError):
+        tray.Tray.apply_update(app)
+    assert order == [] and not tray._restarting(app)
+    app.booth.stop = lambda: order.append("stop")
+
     published, said = [], []
     app.publisher = SimpleNamespace(changed=lambda: published.append(1))
     app.info = app.error = said.append

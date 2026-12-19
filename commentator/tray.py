@@ -1700,7 +1700,12 @@ class Tray:
                 return
             self._installing = True   # (nothing's started as it installs: the booth stays stopped)
         was = self.booth.state
-        self.booth.stop()
+        try:
+            self.booth.stop()
+        except Exception:
+            with _taking_turns(self):
+                self._installing = False   # (not installing: the booth's left as the failed stop left it)
+            raise
         try:
             self._install(self.update[0].version, self.update[1])
         except Exception:
@@ -1984,7 +1989,7 @@ class Tray:
             failed = False
             if not why:
                 with self._quit_lock:   # (one restart, and none once Quit has begun)
-                    if self._stop.is_set() or self._relaunched:
+                    if _restarting(self):   # (Quit, a restart or an update's install under way)
                         return False
                     log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
                              "from" if getattr(self, "cloud", None) is not None else "to")
@@ -2065,7 +2070,7 @@ class Tray:
                     out = True   # (nothing stopped: nothing to start again)
                 else:
                     with self._quit_lock:
-                        if self._stop.is_set():
+                        if _restarting(self):
                             return False
                         try:
                             booth.stop()
