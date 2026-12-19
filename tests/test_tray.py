@@ -300,6 +300,11 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
     assert order == ["stop", ("installing", True)] and app.booth.state == "other"
+    app.booth.state, app._recover_booth = "stopped", True   # (a sign-out given up as it installed)
+    order.clear()
+    with pytest.raises(OSError):
+        tray.Tray.apply_update(app)
+    assert order == ["stop", ("installing", True), "start"] and not app._recover_booth
 
     def stuck():
         raise OSError("access denied")

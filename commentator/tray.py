@@ -1073,6 +1073,7 @@ class Tray:
         self.switching = False   # paired or unpaired since it started: the switch waits for a restart
         self._relaunched = False
         self._installing = False
+        self._recover_booth = False   # (a sign-out given up as an update installed: its booth, if that fails)
         self.publisher = AutoPublisher(self._publish_command, home, PUBLISH_AFTER_EDIT_S)
 
     def _publish_command(self) -> list[str] | None:
@@ -1222,11 +1223,16 @@ class Tray:
         with _taking_turns(self):
             if _restarting(self):
                 return
-            if self.booth.state == "other":
+            if pending := getattr(self, "switching", False):   # (a switch put off as this waited its turn)
+                pass
+            elif self.booth.state == "other":
                 for pid in other_booths():
                     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
                                    creationflags=NO_WINDOW)
-            self.booth.restart()
+            if not pending:
+                self.booth.restart()
+        if pending:
+            self.info(SWITCH_PENDING)
 
     def restart_if_between_rounds(self) -> bool:
         """The tray's own booth restarted, when it's known to be between rounds and no other booth runs
@@ -1250,7 +1256,8 @@ class Tray:
             return False
         booth = self.booth
         with _taking_turns(self), self._quit_lock, booth._lock:   # (the booth's own: a restart or crash can't swap it meanwhile)
-            if _restarting(self) or booth.proc is not proc or booth.state not in ("starting", "running"):
+            if (_restarting(self) or getattr(self, "switching", False)   # (a switch put off meanwhile)
+                    or booth.proc is not proc or booth.state not in ("starting", "running")):
                 return False
             booth.restart()
             return True
@@ -1716,9 +1723,10 @@ class Tray:
         except Exception:
             with _taking_turns(self):
                 self._installing = False
+                recover, self._recover_booth = getattr(self, "_recover_booth", False), False
                 if _restarting(self):   # (quit meanwhile: stays stopped)
                     pass
-                elif was in ("running", "starting"):
+                elif was in ("running", "starting") or recover:
                     self.booth.start()   # the installer never ran: back to recording
                 else:                    # not running from here (another's booth, a crashed or stopped one): as it was
                     self.booth.state = was
@@ -2133,6 +2141,9 @@ class Tray:
         stuck = proc is not None and proc is not now and proc.poll() is None
         outside = False if stuck else self.outside_booth()   # (slow: not under the Quit lock)
         with _taking_turns(self), self._quit_lock:
+            if getattr(self, "_installing", False) and not self._stop.is_set():
+                self._recover_booth = True   # (the update's to start it, should it fail)
+                return
             if _restarting(self) or (now := booth.proc) is not None and now.poll() is None:
                 return
             if stuck:

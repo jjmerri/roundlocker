@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import dataclasses
 import json
 import os
@@ -1354,6 +1355,20 @@ def test_a_switch_waiting_for_a_restart_keeps_the_running_booth(tmp_path, monkey
     assert tray.Tray.restart_unchanged(t, None) is False
     assert restarted == [] and said == [tray.SWITCH_PENDING] * 2
 
+    class Turns:   # (the switch put off while the restart waited its turn)
+        def __enter__(self):
+            t.switching = True
+
+        def __exit__(self, *a):
+            pass
+    said.clear()
+    t.switching, t._turns, t._quit_lock, t.booth.proc, t.booth._lock = False, Turns(), contextlib.nullcontext(), None, \
+        contextlib.nullcontext()
+    tray.Tray.restart_booth(t)
+    t.switching = False
+    assert tray.Tray.restart_unchanged(t, None) is False
+    assert restarted == [] and said == [tray.SWITCH_PENDING]
+
 
 def test_cancelling_sign_out_keeps_a_booth_started_again_from_the_menu_meanwhile(tmp_path, api, monkeypatch):
     from commentator import tray
@@ -1449,6 +1464,7 @@ def test_signing_out_when_the_site_cant_confirm_it_offers_sign_out_anyway(tmp_pa
     ("own", False, []),               # (started from the menu meanwhile: kept)
     ("outside", False, ["other"]),    # (another's: not a second one beside it)
     ("none", True, []),               # (Quit has begun)
+    ("none", "installing", []),       # (an update installing: it starts one, should it fail)
 ])
 def test_a_sign_out_that_didnt_go_through_starts_a_booth_only_if_none_runs(tmp_path, api, monkeypatch, running,
                                                                              quitting, then):
@@ -1457,10 +1473,13 @@ def test_a_sign_out_that_didnt_go_through_starts_a_booth_only_if_none_runs(tmp_p
     if running == "own":
         t.booth.proc = types.SimpleNamespace(poll=lambda: None)
     t.outside_booth = lambda: running == "outside"
-    if quitting:
+    if quitting == "installing":
+        t._installing = True
+    elif quitting:
         t._stop.set()
     t._booth_after_sign_out(None)
     assert events + ["other"] * (t.booth.state == "other") == then
+    assert t._recover_booth == (quitting == "installing")
 
 
 def test_signing_out_while_another_booth_holds_the_pairing_changes_nothing(tmp_path, api, monkeypatch):
