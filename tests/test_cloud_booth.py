@@ -1578,6 +1578,19 @@ def test_obs_not_listening_is_off_air_and_obs_not_answering_is_unknown(monkeypat
     assert tray.Tray.obs_live(t) is False and tray.Tray.obs_live(t, always=True) is says
 
 
+def test_without_the_live_stream_extra_obs_doesnt_hold_up_a_switch(monkeypatch):
+    import importlib.util
+
+    from commentator import live_stream, tray
+
+    find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "websocket" else find(name, *a))
+    monkeypatch.setattr(live_stream.Obs, "call", lambda *a, **k: pytest.fail("asked OBS"))
+    t = types.SimpleNamespace(cfg=types.SimpleNamespace(live=types.SimpleNamespace(
+        enabled=True, obs_host="localhost", obs_port=4455)))
+    assert tray.Tray.obs_live(t, always=True) is False
+
+
 def test_a_cancel_as_the_pc_is_approved_keeps_no_pairing(tmp_path, api, monkeypatch):
     from commentator import tray
 

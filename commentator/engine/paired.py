@@ -253,9 +253,9 @@ class PairedEngine(Engine):
             await super()._handle_round_end(event)
         finally:
             if r and r.ended and self.round is r:
-                self._take_up_booth()
                 if self.speech.is_idle():
                     self.ai.leave()
+                    self._take_up_booth()
                 else:
                     self._bg(self._finish_voice(r))
 
@@ -264,6 +264,7 @@ class PairedEngine(Engine):
         await self._drain_speech()
         if self.round is r:
             self.ai.leave()
+            self._take_up_booth()   # (an off waits for the closer: it would cut it off)
 
     async def _prepare_speculative_round(self, *args, **kwargs) -> None:
         # The opener needs a ticket; a setup can still be abandoned.
@@ -281,6 +282,10 @@ class PairedEngine(Engine):
                 await self.ai.sync()
             except Quiet as exc:
                 if recheck and not isinstance(exc, NoBooth):
+                    if self.ai.stopped:   # (the pairing gone: nothing more to say, now or later)
+                        self._booth_state("unavailable", str(exc))
+                        self._booth_wanted = ("unavailable", str(exc))
+                        self._take_up_booth(now=True)
                     return
                 recheck = False
                 reason = refusal_reason("league_suspended") if self.ai.suspended.is_set() else str(exc)
@@ -334,7 +339,9 @@ class PairedEngine(Engine):
 
     def _mid_hole(self) -> bool:
         r = self.round
-        return r is not None and not r.ended and self._confirmed == (r.uuid, r.seq)
+        if r is not None and r.ended:   # (its closer still to be voiced on the last hole's ticket)
+            return self.ai.hole is not None and self.ai.hole[0] == r.uuid
+        return r is not None and self._confirmed == (r.uuid, r.seq)
 
     def _take_up_booth(self, now: bool = False) -> None:
         if self._booth_wanted is None or (self._mid_hole() and not now):

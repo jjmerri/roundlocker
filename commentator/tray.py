@@ -1914,6 +1914,10 @@ class Tray:
         didn't answer. False without the live stream set up (unless `always`), or OBS closed."""
         if not (always or self.cfg.live.enabled):
             return False
+        import importlib.util
+
+        if importlib.util.find_spec("websocket") is None:   # (no live-stream extra: no stream of ours to be on)
+            return False
         from . import live_stream
 
         try:

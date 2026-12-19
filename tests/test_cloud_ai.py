@@ -1193,6 +1193,47 @@ async def test_a_booth_the_website_turned_off_tells_the_tray_so_and_takes_it_up_
         booth.store.db.close()
 
 
+async def test_an_off_on_the_last_hole_waits_for_the_closer(proxy):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
+                                                     commentary={"opener": False}))
+    try:
+        await booth._connect_booth()
+        r = booth._build_round(["Ann"], None, {}, False)
+        booth._start_round(r)
+        booth._confirm(r)
+        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+        r.ended = True   # (the closer queued on the last hole's ticket)
+        booth._take_up_booth()
+        assert booth.commentary_on
+        await booth._finish_voice(r)
+        assert not booth.commentary_on and booth.ai.hole is None
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_pairing_lost_on_a_recheck_tells_the_tray(proxy, monkeypatch):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
+                                                     commentary={"opener": False}))
+    try:
+        await booth._connect_booth()
+        r = booth._build_round(["Ann"], None, {}, False)
+        booth._start_round(r)
+        booth._confirm(r)
+
+        async def gone():
+            booth.ai.stopped = True
+            raise Quiet("This PC is no longer paired")
+        monkeypatch.setattr(booth.ai, "sync", gone)
+        await booth._connect_booth(recheck=True)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "unavailable" and not booth.commentary_on
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_round_start_asks_the_cloud_again(proxy):
     booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
     monitor = asyncio.create_task(booth._monitor_booth())
