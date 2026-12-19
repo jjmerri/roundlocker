@@ -1096,8 +1096,10 @@ def _choose_mode(args):
     if not tray.single_instance():
         return None
     ui = Ui()
-    if not ui.ok:   # (no windows to ask in: self-hosted, as before)
-        return None, None
+    if not ui.ok:   # (nothing's chosen for them: no config is made, so it asks again next time)
+        tray.fatal("RoundLocker couldn't open its window to ask how you'll use it (RoundLocker Cloud or "
+                   "self-hosted), so it hasn't started. Start it again; if this keeps happening, reinstall it.")
+        return None
     home = (Path(args.home) if args.home else tray.default_home()).resolve()
     mode = tray.choose_mode(ui, home / "config.yaml")
     if mode is None:

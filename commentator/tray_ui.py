@@ -304,11 +304,11 @@ class Ui:
         return answer[0] if answer else None
 
     def pairing(self, text: str, code: str, fingerprint: str, link: str,
-                cancel: Callable[[], None], title: str = TITLE) -> Callable[[], None]:
+                cancel: Callable[[], bool | None], title: str = TITLE) -> Callable[[], None]:
         """The pairing's code, this PC's fingerprint and the page to approve it on, with Cancel (which
-        calls `cancel`) and a button to open the page again; it stays up till the function returned is
-        called (any thread)."""
-        log.info("Notice: %s %s (fingerprint %s) %s", text, code, fingerprint, link)
+        calls `cancel`, then closes unless that returned False) and a button to open the page again; it
+        stays up till the function returned is called (any thread)."""
+        log.info("Notice: %s (the code's on screen only)", text)
         if not self.ok:
             self._fallback(f"{text} {code} (this PC's fingerprint: {fingerprint}) {link}")
             return lambda: None
@@ -328,8 +328,10 @@ class Ui:
             w.attributes("-topmost", True)
 
             def stop():
+                if cancel() is False:   # (too late: approved, and being kept)
+                    status.configure(text="Approved: finishing\u2026")
+                    return
                 closed.set()
-                cancel()
                 w.destroy()
             w.protocol("WM_DELETE_WINDOW", stop)
             f = ttk.Frame(w, padding=self.px(14))
@@ -340,7 +342,8 @@ class Ui:
             ttk.Label(f, text=link, foreground="#1a5fb4", cursor="hand2", wraplength=self.px(400)).pack(
                 anchor="w", pady=(self.px(8), 0))
             f.winfo_children()[-1].bind("<Button-1>", lambda _: webbrowser.open(link))
-            ttk.Label(f, text="Waiting for approval\u2026", foreground="#555").pack(anchor="w", pady=(self.px(10), 0))
+            status = ttk.Label(f, text="Waiting for approval\u2026", foreground="#555")
+            status.pack(anchor="w", pady=(self.px(10), 0))
             bar = ttk.Frame(f)
             bar.pack(fill="x", pady=(self.px(12), 0))
             ttk.Button(bar, text="Cancel", command=stop).pack(side="right")

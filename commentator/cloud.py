@@ -196,6 +196,10 @@ class Running(NotUnpaired):
     forceable = False
 
 
+class Unusable(NotUnpaired):
+    """The pairing (unchanged) can't be used: its profile or season file is damaged or missing."""
+
+
 UNREADABLE = ("?", "the season file can't be read")   # (unpair's word for rounds it can't count)
 
 
@@ -1530,11 +1534,14 @@ def _pair(store: TokenStore, api: str, name: str | None, http: Any, clock: Calla
         raise CloudError(f"RoundLocker Cloud didn't start pairing: {_message(r)}"
                          + (f" (try again in {wait}s)" if wait else ""))
     start = r.json()
-    say(f"On a phone or computer signed in to RoundLocker Cloud as the owner, open\n"
-        f"  {start['verification_uri_complete']}\n"
-        f"and check the code {start['user_code']} and this PC's fingerprint {show_fingerprint(mine)}.\n"
-        f"Waiting for approval (the code lasts {start['expires_in'] // 60} minutes)...")
-    if shown is not None:
+    waiting = f"Waiting for approval (the code lasts {start['expires_in'] // 60} minutes)..."
+    if shown is None:
+        say(f"On a phone or computer signed in to RoundLocker Cloud as the owner, open\n"
+            f"  {start['verification_uri_complete']}\n"
+            f"and check the code {start['user_code']} and this PC's fingerprint {show_fingerprint(mine)}.\n"
+            + waiting)
+    else:   # (shown on screen only: the code would let whoever reads `say`'s log approve the PC first)
+        say(waiting)
         shown({"user_code": start["user_code"], "verification_uri": start.get("verification_uri"),
                "verification_uri_complete": start["verification_uri_complete"],
                "fingerprint": show_fingerprint(mine), "expires_in": start["expires_in"]})
@@ -1883,8 +1890,8 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
     (a booth just stopped). `say` gets what's said along the way."""
     if prof.damage:
         if not force:
-            raise NotUnpaired(f"Not unpaired: {prof.damage}. Pass --force to forget this PC's pairing here.",
-                              prof.damage)
+            raise Unusable(f"Not unpaired: {prof.damage}. Pass --force to forget this PC's pairing here.",
+                           prof.damage)
         left = _local(prof)
         if left:
             say(f"Left on this PC only, never sent ({prof.home}):\n{_describe(left)}")
@@ -1903,9 +1910,12 @@ def unpair(prof: Profile, st: TokenStore, force: bool, say: Callable[[str], None
                 raise Running("Not unpaired: RoundLocker is running with this pairing; stop RoundLocker first.",
                               "a booth is still running with this pairing") from None
             now = inspect()
-            if now is None or now.damage or now.bound != prof.bound:
+            if now is None or (now.seen != prof.seen if now.damage else now.bound != prof.bound):
                 raise Running("Not unpaired: this PC's pairing changed meanwhile; run it again.",
                               "this PC's pairing changed meanwhile (it was signed out or in again elsewhere)")
+            if now.damage and not force:   # (the same pairing, its profile damaged since)
+                raise Unusable(f"Not unpaired: {now.damage}. Pass --force to forget this PC's pairing here.",
+                               now.damage)
         left = _local(prof)
         if left is None:
             left = [UNREADABLE]

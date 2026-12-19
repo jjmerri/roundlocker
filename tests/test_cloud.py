@@ -748,6 +748,18 @@ def test_unpairs_refusals_say_whether_forcing_it_would_do(api, monkeypatch):
     assert any(u in s for s in said) and cloud.locate() is None and api.revoked
 
 
+def test_a_pairing_whose_profile_is_damaged_since_can_be_unpaired_with_force(api, monkeypatch):
+    prof = _pair_cli(api, monkeypatch)
+    st = cloud.store()
+    with cloud.running(prof, "tray"):
+        (prof.home / "config.yaml").unlink()   # (since the tray started)
+        with pytest.raises(cloud.Unusable) as e:
+            cloud.unpair(prof, st, False, held=("tray",))
+        assert e.value.forceable and "config.yaml" in e.value.why and cloud.marker().exists()
+        cloud.unpair(prof, st, True, held=("tray",))
+    assert cloud.locate() is None and api.revoked
+
+
 def test_pair_with_an_empty_api_address_is_refused_not_sent_to_the_default(api, monkeypatch):
     with pytest.raises(SystemExit, match="isn't a RoundLocker Cloud address"):
         _pair_cli(api, monkeypatch, "--api", "")

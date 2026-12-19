@@ -187,6 +187,9 @@ def unpair_offer(e) -> str:
     from . import cloud
 
     kept = "\n\nSigning out anyway also keeps any earlier sign-in's folder on this PC."
+    if isinstance(e, cloud.Unusable):
+        return (f"This PC's RoundLocker Cloud pairing can't be used: {e.why}.\n\nSigning out anyway forgets it "
+                "on this PC. Rounds that weren't sent may stay on this PC only: they'd never be sent." + kept)
     if isinstance(e, cloud.Unsent) and e.unreadable:
         return ("This PC's season file can't be read, so it can't tell whether every round from this PC is on "
                 "RoundLocker Cloud. Signing out now may leave rounds on this PC only: they'd never be sent." + kept)
@@ -287,10 +290,25 @@ def sign_in(ui, config: Path, pair=None) -> dict | None:
 
     cancel = threading.Event()
     closers: list = []
+    committed, lock = [], threading.Lock()
+
+    def stop() -> bool:
+        """Cancel, unless the pairing's already being kept (False: the window stays up till it's done)."""
+        with lock:
+            if not committed:
+                cancel.set()
+            return not committed
+
+    def keeping() -> bool:
+        """cloud.sign_in's last word, as it's approved: True (cancelled) keeps nothing, else Cancel's too late."""
+        with lock:
+            if not cancel.is_set():
+                committed.append(True)
+            return cancel.is_set()
 
     def shown(info: dict) -> None:
         link = info["verification_uri_complete"]
-        closers.append(ui.pairing(PAIR_TEXT, info["user_code"], info["fingerprint"], link, cancel.set))
+        closers.append(ui.pairing(PAIR_TEXT, info["user_code"], info["fingerprint"], link, stop))
         webbrowser.open(link)
 
     def nap(seconds: float) -> None:
@@ -298,7 +316,7 @@ def sign_in(ui, config: Path, pair=None) -> dict | None:
             raise cloud.Cancelled("cancelled on this PC")
     try:
         d = (pair or cloud.sign_in)(config=str(config), shown=shown, sleep=nap, say=log.info,
-                                    cancelled=cancel.is_set)
+                                    cancelled=keeping)
     except cloud.Cancelled:
         log.info("Signing in to RoundLocker Cloud: cancelled")
         return None

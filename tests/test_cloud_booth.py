@@ -1126,8 +1126,12 @@ def _sign_in(**kw):
 
 
 def test_signing_in_pairs_and_makes_the_profile_from_the_self_hosted_config_as_the_command_line_does(tmp_path, api,
-                                                                                                    monkeypatch):
+                                                                                                    monkeypatch, caplog):
+    import logging
+
     from commentator import tray
+
+    caplog.set_level(logging.INFO)
     from commentator.config import load_config
 
     home = _self_hosted_home(tmp_path, monkeypatch)
@@ -1142,6 +1146,7 @@ def test_signing_in_pairs_and_makes_the_profile_from_the_self_hosted_config_as_t
     code, fingerprint, link = ui.shown[0]
     assert code == "ABCD-EFGH" and fingerprint == cloud.show_fingerprint(cloud.fingerprint())
     assert opened == [link] == [f"{API}/pair?code=ABCD-EFGH"] and ui.closed == 1 and ui.said == []
+    assert "ABCD-EFGH" not in caplog.text and "pair?code" not in caplog.text   # (problem reports carry the log)
     assert tray.sign_in(ui, home / "config.yaml", pair=_sign_in) is None   # (paired already: says so)
     assert ui.said == [tray.sign_in_problem(cloud.AlreadyPaired(""))] and "Restart RoundLocker" in ui.said[0]
 
@@ -1629,3 +1634,38 @@ def test_the_mode_chooser_wont_sign_in_beside_a_booth_started_elsewhere(tmp_path
     ui = _Ui(picks=[0, 0, 0, 1])
     assert tray.choose_mode(ui, None) == "self"
     assert "already running" in ui.said[0] and "couldn't say" in ui.said[1] and signed == [1]
+
+
+def test_cancel_once_the_approved_pairing_is_being_kept_is_too_late(tmp_path, monkeypatch):
+    from commentator import tray
+
+    monkeypatch.setattr(tray.webbrowser, "open", lambda url: None)
+    ui, pressed = _Ui(), []
+
+    def pair(shown, cancelled, **kw):
+        shown({"user_code": "C", "fingerprint": "F", "verification_uri_complete": "L"})
+        cancel = ui.cancelled_by
+        assert cancelled() is False   # (approved: kept from here on)
+        pressed.append(cancel())
+        return {"name": "x"}
+    ui.pairing = lambda text, code, fingerprint, link, cancel: setattr(ui, "cancelled_by", cancel) or (lambda: None)
+    assert tray.sign_in(ui, tmp_path / "config.yaml", pair=pair) == {"name": "x"} and pressed == [False]
+
+    def pair_cancelled(shown, cancelled, **kw):
+        shown({"user_code": "C", "fingerprint": "F", "verification_uri_complete": "L"})
+        pressed.append(ui.cancelled_by())
+        assert cancelled() is True
+        raise cloud.Cancelled("cancelled")
+    assert tray.sign_in(ui, tmp_path / "config.yaml", pair=pair_cancelled) is None and pressed == [False, True]
+
+
+def test_a_first_start_without_windows_to_ask_in_makes_nothing(tmp_path, monkeypatch):
+    from commentator import tray, tray_ui
+
+    home, told = tmp_path / "fresh", []
+    monkeypatch.setattr(tray, "single_instance", lambda: True)
+    monkeypatch.setattr(tray_ui, "Ui", lambda *a, **kw: types.SimpleNamespace(ok=False))
+    monkeypatch.setattr(tray, "fatal", told.append)
+    monkeypatch.setattr(tray, "choose_mode", lambda ui, config: pytest.fail("no windows to ask in"))
+    _run(monkeypatch, "tray", "--home", str(home))
+    assert "couldn't open its window" in told[0] and not home.exists()
