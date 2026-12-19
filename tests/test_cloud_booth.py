@@ -1434,10 +1434,29 @@ def test_signing_out_when_the_site_cant_confirm_it_offers_sign_out_anyway(tmp_pa
     api.hook = lambda req: httpx.Response(503, json={"detail": "down"}) if req.method == "DELETE" else None
     with cloud.running(t.cloud, "tray"):
         assert t._unpair() is False
-        assert t.booth.state == "stopped" and events == ["stop"]   # (as it was: not started)
+        assert events == ["stop", "start"]   # (none running: one starts, whatever it was doing before)
         assert "couldn't reach RoundLocker Cloud" in t.ui.offered[0][0] and cloud.marker().exists()
         assert t._unpair() is True
     assert not cloud.marker().exists()
+
+
+@pytest.mark.parametrize("running, quitting, then", [
+    ("none", False, ["start"]),
+    ("own", False, []),               # (started from the menu meanwhile: kept)
+    ("outside", False, ["other"]),    # (another's: not a second one beside it)
+    ("none", True, []),               # (Quit has begun)
+])
+def test_a_sign_out_that_didnt_go_through_starts_a_booth_only_if_none_runs(tmp_path, api, monkeypatch, running,
+                                                                             quitting, then):
+    t, events = _paired_tray(api, monkeypatch, tmp_path)
+    t.booth.state = "crashed"
+    if running == "own":
+        t.booth.proc = types.SimpleNamespace(poll=lambda: None)
+    t.outside_booth = lambda: running == "outside"
+    if quitting:
+        t._stop.set()
+    t._booth_after_sign_out(None)
+    assert events + ["other"] * (t.booth.state == "other") == then
 
 
 def test_signing_out_while_another_booth_holds_the_pairing_changes_nothing(tmp_path, api, monkeypatch):

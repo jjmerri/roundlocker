@@ -1951,7 +1951,7 @@ class Tray:
                       "that's over.")
             return False
         booth = self.booth
-        was, proc, force, out, stopped = booth.state, booth.proc, False, False, False
+        proc, force, out = booth.proc, False, False
         said: list[str] = []
 
         def say(text: str) -> None:
@@ -1968,7 +1968,6 @@ class Tray:
                     self.info("Not signed out: RoundLocker's booth didn't close. Nothing was changed; try again in "
                               "a minute.")
                     return False
-                stopped = True
             while not out:
                 try:
                     cloud.unpair(self.cloud, cloud.store(), force, say=say, held=("tray",), wait=UNPAIR_WAIT_S)
@@ -1987,32 +1986,40 @@ class Tray:
                         from . import cloud_rounds
 
                         cloud_rounds.retry_refused(str(self.cloud.db))
-                        was = "running"   # (the booth sends them: started again, even if it had stopped)
                         self.info("RoundLocker will try sending them again. Sign out once they've gone.")
                         return False
                     if pick != again:
-                        if isinstance(e, cloud.Unsent) and not e.unreadable and not cut_off:
-                            was = "running"   # (as the offer says: left running, the booth sends them)
                         return False
                     force = True
         finally:
             if not out:
-                with self._quit_lock:
-                    if self._stop.is_set() or booth.proc is not None and booth.proc is not proc:
-                        pass   # (or started again meanwhile, from the menu: kept as it is)
-                    elif not stopped and proc is not None and proc.poll() is None:
-                        with booth._lock:   # (it wouldn't stop: watched again, not started twice)
-                            booth.proc, booth._wanted, booth.state = proc, True, was
-                    elif was in ("starting", "running"):
-                        booth.start()
-                    else:
-                        booth.state = was
+                self._booth_after_sign_out(proc)
         if any("on the site" in text for text in said):   # (the rest of what's said is for the log)
             if self.ui is not None and self.ui.ok:   # (read before RoundLocker restarts)
                 self.ui.choose(SIGNED_OUT_UNCONFIRMED, ["OK"])
             else:
                 self.info(SIGNED_OUT_UNCONFIRMED)
         return True
+
+    def _booth_after_sign_out(self, proc) -> None:
+        """Signing out didn't go through: a booth runs again, whatever it was doing before (none saved
+        and put back: what's running is looked at). One running is kept: this tray's (started from the
+        menu meanwhile), the one that wouldn't stop (`proc`, watched again), or another's; else one starts."""
+        booth = self.booth
+        if (now := booth.proc) is not None and now.poll() is None:
+            return
+        stuck = proc is not None and proc is not now and proc.poll() is None
+        outside = False if stuck else self.outside_booth()   # (slow: not under the Quit lock)
+        with self._quit_lock:
+            if self._stop.is_set() or (now := booth.proc) is not None and now.poll() is None:
+                return
+            if stuck:
+                with booth._lock:   # (it wouldn't stop: watched again, not started twice)
+                    booth.proc, booth._wanted, booth.state = proc, True, "running"
+            elif outside:
+                booth.state = "other"
+            else:
+                booth.start()
 
     def notify(self, text: str) -> None:
         """A Windows notification, for things nobody asked about (they may not show: Focus assist, or
