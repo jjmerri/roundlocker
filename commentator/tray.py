@@ -45,6 +45,7 @@ UPDATE_EVERY_S = 6 * 3600
 IDLE_INSTALL_S = 30 * 60   # a downloaded update installs by itself once GSPro's been closed (or unplayed) this long
 GSPRO_CHECK_S = 60         # how often the tray looks for GSPro running
 INSTALL_WARN_S = 60        # with GSPro open, the countdown (with Postpone) before an update installs
+STREAM_SETTLE_S = 120      # a stream started from the menu this recently may not say it's on air yet
 QUIT_GRACE_S = 15          # a Quit that hasn't ended the tray by then exits outright
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
@@ -1472,6 +1473,7 @@ class Tray:
                     obs.start()
                 finally:   # (nor one that looked while OBS was starting)
                     self._stream_starts += 1
+                    self._stream_started = time.monotonic()
                 return True
         self.notify(STREAM_NOT_STARTED)
         return False
@@ -1817,7 +1819,9 @@ class Tray:
             log.info("Installing the update to %s: GSPro's been closed %d minutes", version, (now - self._gspro_at) // 60)
         updater.mark_auto(self.home / "updates", version)
         try:   # (not if the stream's been started from the menu since it was looked at)
-            return self.apply_update(clear=lambda: getattr(self, "_stream_starts", 0) == streams)
+            return self.apply_update(clear=lambda: getattr(self, "_stream_starts", 0) == streams
+                                     and time.monotonic() - getattr(self, "_stream_started", -STREAM_SETTLE_S)
+                                     >= STREAM_SETTLE_S)
         except Exception:
             log.exception("Installing the update to %s failed", version)
             self.notify(f"RoundLocker {version} didn't install: choose Restart to update in the menu.")

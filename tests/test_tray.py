@@ -396,6 +396,13 @@ def test_a_downloaded_update_installs_itself_once_gspro_has_been_closed_a_while(
     assert not idle(100.0 + tray.IDLE_INSTALL_S) and applied == [False]   # (the stream started as it looked)
     monkeypatch.setattr(tray, "booth_processes", lambda: others)
     applied.clear()
+    for f in tmp_path.rglob("*"):
+        if f.is_file() and f.suffix != ".exe":
+            f.unlink()
+    app._stream_started = tray.time.monotonic()
+    assert not idle(100.0 + tray.IDLE_INSTALL_S) and applied == [False]   # (just before: not on air yet)
+    del app._stream_started
+    applied.clear()
     for f in tmp_path.rglob("*"):   # (as if not tried: the test goes on)
         if f.is_file() and f.suffix != ".exe":
             f.unlink()
