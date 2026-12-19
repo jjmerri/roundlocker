@@ -1829,13 +1829,14 @@ class Tray:
             return "RoundLocker's booth is running in another window (close that window)"
         if outside is None:
             return "RoundLocker can't check whether its booth is running in another window"
-        obs = self.obs_live()   # (the slow looks first: the round's is the last, just before acting on it)
+        # OBS is asked whatever the tray's config says of the stream (the booth's may have changed since),
+        # and then whatever this tray's running booth itself wrote (in any log_dir it was given).
+        obs = self.obs_live(always=True)   # (the slow looks first: the round's is the last, just before acting on it)
         if obs:
             return "the live stream is on"
         if obs is None:
             return "OBS is open and didn't say whether it's streaming"
-        # (live.json left by an earlier booth, one stopped mid-stream say: OBS itself is asked then)
-        if not self.surely_off_air() and not (self.live_status_left() and self.obs_live(always=True) is False):
+        if self.booth_says_live():
             return "the live stream is on"
         if booth.state in ("starting", "running"):
             now = self.round_in_progress(since=booth.launched)
@@ -1845,15 +1846,25 @@ class Tray:
                 return "RoundLocker can't tell yet whether a round is in progress"
         return None
 
-    def live_status_left(self) -> bool:
-        """live.json isn't this tray's running booth's: none is running, or it's older than the booth."""
+    def booth_says_live(self) -> bool:
+        """This tray's running booth says it's on air (its live.json, in any log_dir it was given), or
+        one it wrote can't be read. A live.json from before it started (an earlier booth's) isn't its."""
         booth = self.booth
         if booth.state not in ("starting", "running"):
-            return True
-        try:
-            return (Path(self.cfg.log_dir) / "live.json").stat().st_mtime < booth.launched
-        except OSError:
             return False
+        dirs = getattr(self, "_log_dirs", set()) | getattr(booth, "log_dirs", set()) | {str(self.cfg.log_dir)}
+        for folder in dirs:
+            path = Path(folder) / "live.json"
+            try:
+                if path.stat().st_mtime < booth.launched:
+                    continue
+                if json.loads(path.read_text(encoding="utf-8")).get("live"):
+                    return True
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, AttributeError):   # (being rewritten: not sure)
+                return True
+        return False
 
     def obs_live(self, always: bool = False) -> bool | None:
         """Whether OBS is streaming (its output's on), before live.json says so; None: OBS is open but

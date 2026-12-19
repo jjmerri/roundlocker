@@ -1218,13 +1218,12 @@ def test_a_second_sign_in_while_one_is_waiting_is_turned_away(tmp_path, api, mon
     assert "already signing in, in another window" in ui.said[0] and not cloud.marker().exists()
 
 
-def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False, left=False,
-                    obs_asked=None):
+def _switching_tray(state="running", round_now=False, outside=False, live=False, obs=False):
     from commentator import tray
 
     t = types.SimpleNamespace(booth=types.SimpleNamespace(state=state, launched=5.0), outside_booth=lambda: outside,
-                              surely_off_air=lambda: not live, live_status_left=lambda: left,
-                              obs_live=lambda always=False: obs_asked if always else obs)
+                              booth_says_live=lambda: live, obs_live=lambda always=False: obs if always
+                              else pytest.fail("OBS not asked whatever the tray's config says"))
     t.round_in_progress = lambda since=None: round_now if since == 5.0 else pytest.fail("not since the booth started")
     t.restart_blocker = lambda: tray.Tray.restart_blocker(t)
     return t
@@ -1238,10 +1237,6 @@ def _switching_tray(state="running", round_now=False, outside=False, live=False,
     ({"state": "starting", "round_now": True}, "a round is in progress"),
     ({"round_now": None}, "RoundLocker can't tell yet whether a round is in progress"),
     ({"live": True}, "the live stream is on"),
-    ({"state": "stopped", "live": True}, "the live stream is on"),
-    ({"live": True, "left": True, "obs_asked": False}, None),   # (left by an earlier booth; OBS closed or off air)
-    ({"live": True, "left": True, "obs_asked": True}, "the live stream is on"),
-    ({"live": True, "left": True, "obs_asked": None}, "the live stream is on"),
     ({"obs": True}, "the live stream is on"),             # (OBS streaming before live.json says so)
     ({"obs": None}, "OBS is open and didn't say whether it's streaming"),
     ({"outside": True}, "RoundLocker's booth is running in another window"),
@@ -1256,20 +1251,24 @@ def test_roundlocker_restarts_itself_only_between_rounds_off_air_and_with_no_oth
     assert got == why if why is None else got.startswith(why)
 
 
-def test_live_status_left_by_an_earlier_booth_is_told_from_the_running_booths(tmp_path):
+def test_only_the_running_booths_own_live_status_counts_in_any_folder_it_was_given(tmp_path):
     import os
 
     from commentator import tray
 
-    (tmp_path / "live.json").write_text('{"live": true}', encoding="utf-8")
-    os.utime(tmp_path / "live.json", (100.0, 100.0))
-    t = types.SimpleNamespace(cfg=types.SimpleNamespace(log_dir=str(tmp_path)),
-                              booth=types.SimpleNamespace(state="stopped", launched=50.0))
-    assert tray.Tray.live_status_left(t)
-    t.booth.state = "running"
-    assert not tray.Tray.live_status_left(t)
-    t.booth.launched = 200.0
-    assert tray.Tray.live_status_left(t)
+    old, new = tmp_path / "old-logs", tmp_path / "new-logs"
+    old.mkdir(), new.mkdir()
+    t = types.SimpleNamespace(cfg=types.SimpleNamespace(log_dir=str(old)), _log_dirs={str(old)},
+                              booth=types.SimpleNamespace(state="running", launched=50.0, log_dirs={str(new)}))
+    (old / "live.json").write_text('{"live": true}', encoding="utf-8")
+    os.utime(old / "live.json", (10.0, 10.0))   # (an earlier booth's, stopped mid-stream)
+    assert not tray.Tray.booth_says_live(t)
+    (new / "live.json").write_text('{"live": true}', encoding="utf-8")   # (the config's log_dir changed since)
+    assert tray.Tray.booth_says_live(t)
+    (new / "live.json").write_text("{", encoding="utf-8")   # (being rewritten)
+    assert tray.Tray.booth_says_live(t)
+    t.booth.state = "stopped"
+    assert not tray.Tray.booth_says_live(t)
 
 
 def test_a_switch_that_cant_restart_now_says_why_and_waits_in_the_menu(tmp_path, monkeypatch):
@@ -1379,7 +1378,8 @@ def _paired_tray(api, monkeypatch, tmp_path, **ui):
     events = []
     t.booth = types.SimpleNamespace(state="running", launched=0.0, proc=None,
                                     stop=lambda: events.append("stop"), start=lambda: events.append("start"))
-    t.round_in_progress, t.outside_booth, t.surely_off_air = (lambda since=None: False), (lambda: False), (lambda: True)
+    t.round_in_progress, t.outside_booth, t.booth_says_live = (lambda since=None: False), (lambda: False), (lambda: False)
+    t.obs_live = lambda always=False: False
     return t, events
 
 
@@ -1574,7 +1574,7 @@ def test_obs_not_listening_is_off_air_and_obs_not_answering_is_unknown(monkeypat
         enabled=True, obs_host="localhost", obs_port=4455)))
     assert tray.Tray.obs_live(t) is says
     t.cfg.live.enabled = False
-    assert tray.Tray.obs_live(t) is False
+    assert tray.Tray.obs_live(t) is False and tray.Tray.obs_live(t, always=True) is says
 
 
 def test_a_cancel_as_the_pc_is_approved_keeps_no_pairing(tmp_path, api, monkeypatch):
