@@ -86,7 +86,7 @@ file by hand.
   filter. A league round stays a league round.
 - **Opener.** When everyone is on shot 1 at even par, still the full hole away, and nothing has
   been recorded on the course today, the booth opens the broadcast. With the early opener on
-  (`commentary.preround`), it reads the course and roster (league players and guests alike) off
+  (`commentary.preround`: off by default self-hosted, on by default on a paired PC), it reads the course and roster (league players and guests alike) off
   GSPro's setup screen, from the PLAYERS tab with no player dropdown open (checked four times a
   second, so a quick click on to another tab still catches the names), during the
   course load and airs the opener the instant the tee HUD confirms the same course and team.

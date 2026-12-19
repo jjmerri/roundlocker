@@ -112,6 +112,22 @@ def test_commentary_is_on_unless_the_website_turns_it_off(booth):
     assert not cloud.booth_config(load_config(prof.config), None).commentary.enabled   # (self-hosted: as before)
 
 
+def test_the_opener_over_the_load_is_on_paired_unless_the_website_turns_it_off(booth):
+    """(The owner's call, 2026-12-19: on by default in cloud mode; self-hosted's default stays off.)"""
+    from commentator import settings_owner
+
+    prof, _ = booth
+    assert "preround: false" in prof.config.read_text()   # (the profile's seed: the self-hosted default)
+    assert _cfg(prof).commentary.preround   # (never saved on the website)
+    _keep(prof.logs, 1, {"commentary": {"language": "fr"}}, prof.bound)
+    assert _cfg(prof).commentary.preround   # (saved, not set)
+    _keep(prof.logs, 2, {"commentary": {"preround": False}}, prof.bound)
+    assert not _cfg(prof).commentary.preround
+    assert not cloud.booth_config(load_config(prof.config), None).commentary.preround   # (self-hosted: as before)
+    assert settings_owner.web_defaults()["commentary"]["preround"] is True   # (the website's page shows it on)
+    assert not Config().commentary.preround
+
+
 def test_the_website_owned_settings_are_the_defaults_with_the_document_over_them(booth):
     prof, b = booth
     b.save(DOC | {"tts": DOC["tts"] | {"google_voices": {"pbp": "en-US-Chirp3-HD-Charon"}}})

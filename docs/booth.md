@@ -140,7 +140,8 @@ or model name, to the AI proxy on the pairing's own host. The account's preset c
 Minimap images travel together for each side read, and speech streams back as it is generated,
 using the booth's `tts.google_voices`. No local provider keys or voice fallbacks are used.
 
-With `commentary.preround` on, a round started from GSPro's setup screen, with its players read there, buys the opening hole's
+With `commentary.preround` on (the default on a paired PC; the owner can turn it off in the website's
+booth settings), a round started from GSPro's setup screen, with its players read there, buys the opening hole's
 ticket as the course loads, and the opener is written and voiced over the load, before the first
 drive. That hole is charged even if no shot follows: backing out after pressing start still costs
 it. The round's record begins with the load, so the opener said over it is the round's, and the tee

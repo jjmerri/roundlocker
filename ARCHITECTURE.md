@@ -219,8 +219,10 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   The booth's website-owned settings (`settings_owner.py`'s `web`: commentary, the commentators and
   their voices, the extras) are the tenant's document from the league's page (`cloud_settings.py`,
   `logs/settings.json`): fetched with the same sync when its `settings_revision` moves, the last good
-  copy kept through any failure. From revision 1 they're the app's defaults with the document laid
-  over them (a section field by field, `personas` whole) as the booth starts (`cloud.booth_config`),
+  copy kept through any failure. From revision 1 they're the app's defaults, with
+  `settings_owner.CLOUD_DEFAULTS` over those (the early opener, `commentary.preround`, on), and the
+  document laid over them (a section field by field, `personas` whole) as the booth starts
+  (`cloud.booth_config`; before any save, `CLOUD_DEFAULTS` win over the profile's config.yaml too),
   and, running, as the next round is picked, never mid-round (`engine/web_settings.py`: the prompts,
   speakers, voices, news, weather, scores and trivia built again, and an opener written ahead under the
   old ones written again; the chat waits for the next start). The PC's and the service's settings (the

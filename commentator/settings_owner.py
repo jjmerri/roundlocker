@@ -78,6 +78,13 @@ FIELDS: dict[str, Owner] = {
 }
 
 
+# Website-owned settings whose default paired with RoundLocker Cloud isn't config.yaml's (the owner's
+# call, 2026-12-19): the opener plays over GSPro's loading screen. Self-hosted, config.yaml's default
+# stands (off). Paired, it's the default under the website's document (cloud_settings.parse), and
+# the setting before the website's first save (cloud.booth_config).
+CLOUD_DEFAULTS: dict[str, dict[str, Any]] = {"commentary": {"preround": True}}
+
+
 def owner(path: str) -> Owner:
     """The owner of a setting by its dotted path ("tts.provider", "commentary")."""
     if path in FIELDS:
@@ -115,6 +122,13 @@ def merge(*parts: dict[str, Any]) -> dict[str, Any]:
             else:
                 out[key] = value
     return out
+
+
+def web_defaults() -> dict[str, Any]:
+    """The website-owned settings' defaults paired with RoundLocker Cloud (config.yaml's, with
+    CLOUD_DEFAULTS), as the cloud pins them for its booth settings page."""
+    web = split(Config().model_dump(mode="json"))["web"]
+    return {k: {**v, **CLOUD_DEFAULTS[k]} if k in CLOUD_DEFAULTS else v for k, v in web.items()}
 
 
 def export() -> dict[str, Any]:

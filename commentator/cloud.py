@@ -1001,6 +1001,8 @@ def booth_config(cfg: Any, prof: Profile | None, replay: bool = False) -> Any:
     With it on, the booth reads and answers the cloud's chat (cloud_chat), at the chat's defaults.
     Commentary is on unless the website's booth settings turn it off (the plan, and a venue's switch
     for each bay, decide whether a bay has it: cloud_ai); the profile config's switch doesn't count.
+    Until the website's first save, settings_owner.CLOUD_DEFAULTS (the opener over GSPro's loading
+    screen) apply, whatever the profile config says (it was seeded with the self-hosted default).
     The booth settings kept from the website (cloud_settings), once there are any, are laid over the
     profile config's website-owned settings first (the chat's among them; it's on with the stream
     unless they turn it off; the stream itself stays the profile's, each bay's own); not for a replay
@@ -1020,6 +1022,11 @@ def booth_config(cfg: Any, prof: Profile | None, replay: bool = False) -> Any:
         setattr(out, name, getattr(src, name))
     if web is None:   # (the cloud decides whether a bay has commentary: config.yaml's switch doesn't count)
         out.commentary.enabled = True
+        from .settings_owner import CLOUD_DEFAULTS
+
+        for section, fields in CLOUD_DEFAULTS.items():   # (nor its copy of the self-hosted default)
+            for name, value in fields.items():
+                setattr(getattr(out, section), name, value)
     out.log_dir = str(prof.logs)                 # logs, prompt logs, screens, round files, problem reports
     out.db_path = str(prof.db)
     out.history_file = str(prof.home / "data" / "history.json")

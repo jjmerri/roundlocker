@@ -3,8 +3,10 @@ commentary, the commentators and their voices, the extras), edited on the league
 the profile (roundlocker-cloud's docs/dev/booth-settings.md; item 10 of its docs/dev/app-changes.md).
 
 One document per tenant (a venue's every bay runs the same booth), shaped like config.yaml and holding
-only what an admin set. **Revision 0 means never saved**: the profile's config.yaml stands as it is.
-From revision 1 the website-owned settings are the app's defaults with the document laid over them:
+only what an admin set. **Revision 0 means never saved**: the profile's config.yaml stands as it is
+(but for settings_owner.CLOUD_DEFAULTS, which apply all the same: cloud.booth_config).
+From revision 1 the website-owned settings are the app's defaults, with CLOUD_DEFAULTS, with the
+document laid over them:
 a section field by field (a field's value replaced whole, maps included: `tts.openai_voices`),
 `personas` whole. The PC's and the service's settings (screen, source, the models, the voice provider)
 stay as the profile's config.yaml has them, whatever the document says. `league_file` is web-owned but
@@ -107,11 +109,13 @@ def owned(keys: tuple[str, ...] | list[str]) -> bool:
 
 
 def parse(settings: Any) -> Any:
-    """The app's defaults with the document laid over them (a Config); only the website-owned
-    settings of it mean anything. Unknown keys are ignored; a value this app can't take raises Bad."""
+    """The app's defaults (settings_owner.CLOUD_DEFAULTS over them) with the document laid over them
+    (a Config); only the website-owned settings of it mean anything. Unknown keys are ignored; a
+    value this app can't take raises Bad."""
     from pydantic import ValidationError
 
     from .config import Config
+    from .settings_owner import CLOUD_DEFAULTS
 
     if not isinstance(settings, dict):
         raise Bad("the settings aren't a map")
@@ -126,6 +130,8 @@ def parse(settings: Any) -> Any:
             known[section] = {k: v for k, v in part.items() if k in fields}
         else:
             raise Bad(f"the settings' {section} isn't a map")
+    for section, fields in CLOUD_DEFAULTS.items():   # (under the document: what it sets stands)
+        known[section] = {**fields, **known.get(section, {})}
     try:
         cfg = Config.model_validate(known)
     except ValidationError as e:
