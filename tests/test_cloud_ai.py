@@ -1602,6 +1602,28 @@ async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struc
         booth.store.db.close()
 
 
+async def test_a_load_joined_after_its_drive_says_the_next_setup_and_opens_after(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        await finish_background(booth)
+        booth._pending_opening = booth._opened_round = None   # (the load's opener never came)
+        booth.store.db.execute("DELETE FROM lines")
+        await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=3, course="Wynn",
+                                                               lie="Fairway")))
+        assert not booth._skip_opening_preshot
+        await finish_background(booth)
+        openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
+        assert len(openers) == 2 and "already been played" in openers[1].content.decode()
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False}, commentary={"preround": True})

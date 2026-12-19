@@ -56,6 +56,7 @@ class PairedEngine(Engine):
         self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
         self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
         self._load_asking: tuple | None = None   # (the load whose hole 1 is being asked for)
+        self._tee_shot: int | None = None   # (the shot the round's start was read at: past 1, the drive's gone)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
@@ -281,6 +282,13 @@ class PairedEngine(Engine):
             log.debug("Skipping paired setup: %s", exc)
             return {}, ""
 
+    async def _handle_round_start(self, event):
+        self._tee_shot = event.hud.shot_number
+        try:
+            await super()._handle_round_start(event)
+        finally:
+            self._tee_shot = None
+
     def _start_round(self, r):
         loaded, joined = self._load_hole, None
         if loaded and not self._load_current():
@@ -317,7 +325,7 @@ class PairedEngine(Engine):
         if loaded and r.uuid == loaded[0] and r.seq == 1 and not r.ended:
             # Hole 1 was bought as the round loaded: it's in play from the tee, no drive needed.
             self._confirmed = (r.uuid, 1)
-            struck = bool(self._opening_fire or self._quick_fires)
+            struck = bool(self._opening_fire or self._quick_fires) or (self._tee_shot or 1) > 1
             self._skip_opening_preshot = self.cfg.commentary.opener and not struck   # (the opener has the first tee)
             self._admit(r)   # (more players at the tee than the setup screen read)
             # An opener the load didn't air: for after the drive if one was already struck.
