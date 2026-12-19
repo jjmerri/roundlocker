@@ -241,9 +241,9 @@ class PairedEngine(Engine):
         self._take_up_booth()   # (a change that waited for its hole)
 
     def _in_round(self) -> bool:
-        load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
-        return super()._in_round() or bool(
-            load and time.monotonic() - load[2] <= self.cfg.commentary.preround_ttl_seconds)
+        load = self._load_hole   # (a course loading with its hole 1 bought, or played from: a restart now would lose it)
+        return super()._in_round() or bool(load and (
+            time.monotonic() - load[2] <= self.cfg.commentary.preround_ttl_seconds or self._load_played(load)))
 
     def _check_setup_hole(self) -> None:
         if self.round is None or self.round.ended or self.ai.hole is None:

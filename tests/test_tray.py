@@ -271,29 +271,36 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
 
     monkeypatch.setattr(backup, "pre_update", lambda cfg, version: 1 / 0)   # a failed copy doesn't stop it
     order.clear()
+    app._installing = False   # (else quit by then)
     tray.Tray.apply_update(app)
     assert order == ["stop", "install", "quit"]
 
     def broken(*a):
+        order.append(("installing", tray._restarting(app)))   # (nothing else starts a booth meanwhile)
         raise OSError("blocked")
     monkeypatch.setattr(updater, "install", broken)   # the installer won't run: the booth starts again
     app.booth.start = lambda: order.append("start")
-    app.booth.state = "running"
+    app.booth.state, app._installing = "running", False
     order.clear()
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
-    assert order == ["stop", "start"]
-    app._stop = SimpleNamespace(is_set=lambda: True)   # (quit as it installed: stays stopped)
+    assert order == ["stop", ("installing", True), "start"] and not tray._restarting(app)
+    monkeypatch.setattr(updater, "install", lambda *a: (setattr(app, "_stop", SimpleNamespace(is_set=lambda: True)),
+                                                        broken()))   # (quit as it installed: stays stopped)
     order.clear()
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
-    assert order == ["stop"]
+    assert order == ["stop", ("installing", True)]
+    order.clear()
+    tray.Tray.apply_update(app)   # (quit already: no install)
+    assert order == []
     del app._stop
+    monkeypatch.setattr(updater, "install", broken)
     app.booth.state = "other"   # another's booth: not one of this tray's started beside it
     order.clear()
     with pytest.raises(OSError):
         tray.Tray.apply_update(app)
-    assert order == ["stop"] and app.booth.state == "other"
+    assert order == ["stop", ("installing", True)] and app.booth.state == "other"
 
     published, said = [], []
     app.publisher = SimpleNamespace(changed=lambda: published.append(1))

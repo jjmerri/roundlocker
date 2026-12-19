@@ -1029,9 +1029,11 @@ def _taking_turns(app):
 
 
 def _restarting(app) -> bool:
-    """A restart to switch is under way, or Quit: nothing more's started (held with _taking_turns)."""
+    """A restart to switch, an update's install or Quit is under way: nothing more's started (held
+    with _taking_turns)."""
     stop = getattr(app, "_stop", None)
-    return bool(getattr(app, "_relaunched", False) or (stop is not None and stop.is_set()))
+    return bool(getattr(app, "_relaunched", False) or getattr(app, "_installing", False)
+                or (stop is not None and stop.is_set()))
 
 
 class Tray:
@@ -1066,6 +1068,7 @@ class Tray:
         self._turns = threading.RLock()
         self.switching = False   # paired or unpaired since it started: the switch waits for a restart
         self._relaunched = False
+        self._installing = False
         self.publisher = AutoPublisher(self._publish_command, home, PUBLISH_AFTER_EDIT_S)
 
     def _publish_command(self) -> list[str] | None:
@@ -1692,12 +1695,17 @@ class Tray:
     def apply_update(self, *_) -> None:
         if not self.update:
             return
+        with _taking_turns(self):
+            if _restarting(self):
+                return
+            self._installing = True   # (nothing's started as it installs: the booth stays stopped)
         was = self.booth.state
         self.booth.stop()
         try:
             self._install(self.update[0].version, self.update[1])
         except Exception:
             with _taking_turns(self):
+                self._installing = False
                 if _restarting(self):   # (quit meanwhile: stays stopped)
                     pass
                 elif was in ("running", "starting"):

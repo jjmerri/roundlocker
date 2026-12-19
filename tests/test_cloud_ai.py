@@ -1590,7 +1590,8 @@ async def test_a_load_played_from_as_it_runs_out_of_time_is_still_the_tees_round
                                (booth.store.session_id, time.time(), "Ann", load[0]))   # (the drive, just in time)
         booth._load_hole = load = (load[0], "Wynn", time.monotonic() - cfg.commentary.preround_ttl_seconds - 1)
         booth._load_expired(load)
-        assert booth._load_hole is load
+        booth.speech.is_idle = lambda: True   # (the opener over: the round's played from all the same)
+        assert booth._load_hole is load and booth._in_round()   # (no restart now: it's being played)
         await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
                                                                lie="Tee")))
         assert booth.round.uuid == load[0]
