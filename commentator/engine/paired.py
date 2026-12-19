@@ -235,6 +235,7 @@ class PairedEngine(Engine):
 
     def set_commentary(self, on: bool) -> None:
         self._want_air = on
+        self._tell_tray()
         if not self.ai.ready:
             return
         on = on and not self._muted
@@ -314,11 +315,18 @@ class PairedEngine(Engine):
             log.info("Commentary now available: %s", why)
         elif was == "on" and not on:
             log.info("Commentary stopped: %s", why)
-        cloud_booth.set_commentary(self.cfg.log_dir, state)
-        if on and self.commentary_unavailable is None and was == "on":
+        self._tell_tray()
+        if on and self.commentary_unavailable is None and was is not None:
+            self._booth_wanted = None   # (on all along, or an off still waiting for the hole to end)
             return
+        # Off takes effect at once unless this booth has commentary taken up (the hole in play keeps it).
         self._booth_wanted = (on, why)
-        self._take_up_booth(now=not on and was != "on")
+        self._take_up_booth(now=not on and (was is None or self.commentary_unavailable is not None))
+
+    def _tell_tray(self) -> None:
+        if self._booth is not None:
+            cloud_booth.set_commentary(self.cfg.log_dir,
+                                       "off_web" if self._booth == "on" and not self._want_air else self._booth)
 
     def _mid_hole(self) -> bool:
         r = self.round

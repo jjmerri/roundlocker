@@ -63,8 +63,10 @@ async def _open_paired_engine(cfg: Config):
         except Exception as exc:
             reason = str(exc) if isinstance(exc, Quiet) else "RoundLocker booth unavailable (startup_failed)"
             cloud_booth.set_ai_issue(reason)
+            cloud_booth.set_commentary(cfg.log_dir, "unavailable")
             logging.getLogger("commentator").warning("%s; recording only", reason)
             return _build_recording_engine(cfg, unavailable=reason)
+    cloud_booth.set_commentary(cfg.log_dir, "off_web")   # (the website's booth settings turn it off)
     return _build_recording_engine(cfg)
 
 

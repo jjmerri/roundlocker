@@ -42,9 +42,10 @@ BLOCKED_S = 900.0      # how long it waits when the cloud refuses every upload f
 BEHIND_S = 900.0       # finished rounds not all on RoundLocker Cloud for this long: the tray goes red, whatever the cause
 HEALTH = "cloud-health.json"
 # The booth's word on commentary for the tray: "on", "not_in_plan", "off_bay" (a venue's bay without it),
-# "unavailable" (the cloud can't say now, or the league's suspended); rewritten as it changes.
+# "unavailable" (the cloud can't say now, or the league's suspended), "off_web" (allowed, but the booth
+# settings it has taken up from the website turn it off); rewritten as it changes.
 COMMENTARY = "commentary.json"
-COMMENTARY_STATES = ("on", "not_in_plan", "off_bay", "unavailable")
+COMMENTARY_STATES = ("on", "not_in_plan", "off_bay", "unavailable", "off_web")
 LOG_DAYS = 30          # paired: how long the profile's logs are kept (tidy)
 DAY_FILES = re.compile(r"(?:booth|tray|transcript)-(\d{4}-\d{2}-\d{2})\.(?:log|txt)")
 

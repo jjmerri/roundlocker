@@ -1148,6 +1148,8 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
         assert booth.commentary_on and booth.ai.ready   # (the hole in play keeps its commentary)
         assert "Commentary stopped: No booth allowance" in caplog.text
+        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+        assert booth.commentary_on and booth.ai.ready   # (asked again a minute on: still the hole's)
         r.seq = 2
         booth._confirm(r)
         assert not booth.commentary_on and not booth.ai.ready and booth.speech.muted
@@ -1159,9 +1161,22 @@ async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, c
         r.seq = 3
         booth._confirm(r)
         assert booth.commentary_on and not booth.speech.muted and booth.commentary_unavailable is None
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
+        booth.set_commentary(False)   # (the website's booth settings, taken up between rounds)
+        assert cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
         await finish_background(booth)
     finally:
         await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_booth_the_website_turned_off_tells_the_tray_so(proxy):
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False}, overlay={"enabled": False})
+    cfg.commentary.enabled = False   # (as the website's booth settings lay it)
+    booth = await _open_paired_engine(cfg)
+    try:
+        assert not hasattr(booth, "ai") and cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
+    finally:
         booth.store.db.close()
 
 

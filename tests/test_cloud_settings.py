@@ -638,6 +638,8 @@ def test_the_paired_tray_says_what_the_plan_says_of_commentary(booth, monkeypatc
     t.unmute()
     assert not t.muted() and t.commentary_says() == "Commentary: on"
     _keep(prof.logs, 1, {"commentary": {"enabled": False}}, prof.bound)
+    assert t.commentary_says() == "Commentary: on"   # (kept, not yet taken up by the booth)
+    cloud_booth.set_commentary(t.cfg.log_dir, "off_web")
     assert t.commentary_says() == "Commentary: off on the website" and t.status().startswith("Recording shots")
     t.open_booth_settings()
     assert opened[-1] == f"{API}/leagues/lg1/#booth"

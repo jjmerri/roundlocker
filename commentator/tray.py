@@ -173,6 +173,7 @@ MUTE_FILE = "commentary-muted"
 # Paired: the menu's word on commentary, by what the booth last heard from the cloud (cloud_booth.COMMENTARY).
 COMMENTARY_SAYS = {"on": "Commentary: on", "not_in_plan": "Commentary: not in your plan",
                    "off_bay": "Commentary: off for this bay", "unavailable": "Commentary: not available right now",
+                   "off_web": "Commentary: off on the website",
                    None: "Commentary: checking\u2026"}
 SWITCH_PENDING = (f"The booth wasn't restarted: RoundLocker has to restart to finish switching. Choose "
                   f"\"{FINISH_SWITCH}\" in the tray menu once the round is over.")
@@ -1110,16 +1111,11 @@ class Tray:
     def muted(self) -> bool:
         return getattr(self, "cloud", None) is not None and self.booth.mute_file.exists()
 
-    def web_commentary_off(self) -> bool:
-        return (web := self.web_settings()) is not None and not web.commentary.enabled
-
     def commentary_says(self) -> str | None:
         """Paired: the menu's line on commentary (None with no booth of its own running)."""
         if getattr(self, "cloud", None) is None or self.booth.state not in ("starting", "running"):
             return None
         state = self.commentary()
-        if state == "on" and self.web_commentary_off():
-            return "Commentary: off on the website"
         if state == "on" and self.muted():
             return "Commentary: muted on this PC"
         return COMMENTARY_SAYS[state]
@@ -2138,7 +2134,7 @@ class Tray:
             item("Get commentary...", safe(self.get_commentary),
                  visible=lambda _: self.commentary_says() == COMMENTARY_SAYS["not_in_plan"]),
             item("Turn it on on the website...", safe(self.open_booth_settings),
-                 visible=lambda _: self.commentary_says() == "Commentary: off on the website"),
+                 visible=lambda _: self.commentary_says() == COMMENTARY_SAYS["off_web"]),
             item("Mute commentary for now", safe(self.mute),
                  visible=lambda _: self.commentary_says() == COMMENTARY_SAYS["on"]),
             item("Unmute commentary", safe(self.unmute), visible=lambda _: self.muted()),
