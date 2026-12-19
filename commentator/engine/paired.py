@@ -330,6 +330,9 @@ class PairedEngine(Engine):
             self._admit(r)
 
     def set_commentary(self, on: bool) -> None:
+        if on and not self.cfg.commentary.enabled:   # (the website's to turn on, not the overlay's)
+            log.info("Commentary is off in this bay's settings on the website: not turned on here")
+            on = False
         self._want_air = on = on and not self.held_off
         if not self.ai.ready or self._booth_taken != "on":   # (a grant waiting for its hole: taken up then)
             return

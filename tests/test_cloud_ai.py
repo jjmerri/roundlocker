@@ -1186,6 +1186,8 @@ async def test_a_booth_the_website_turned_off_tells_the_tray_so_and_takes_it_up_
     try:
         await booth._connect_booth()
         assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
+        booth.set_commentary(True)   # (the overlay clicked: the website's say, not the overlay's)
+        assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "off_web"
         booth.cfg.commentary.enabled = True   # (turned on on the website: no restart)
         booth._settings_changed({"commentary"}, {"commentary.enabled": True}, {"commentary.enabled": False})
         assert booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
