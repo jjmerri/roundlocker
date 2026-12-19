@@ -421,6 +421,10 @@ def test_a_continued_round_keeps_its_first_start_and_strokes_for_its_round_file(
     assert s.begin_round("r2", course="Pebble", players={"Ann": None}) == u
     assert s.round_start_and_speeds(u) == (first, [150.5]) and first
     assert s.round_start_and_speeds("nope") == (None, [])
+    s.close()
+    s = Store(str(tmp_path / "s.db"))   # (paired, hole 1 bought by its UUID as it loaded: a round of its own)
+    assert s.begin_round("r3", course="Pebble", players={"Ann": None}, fresh=True) == "r3"
+    assert _record(s, u)[1] == "abandoned"
 
 
 def test_a_restart_into_another_round_abandons_the_old_one(tmp_path):

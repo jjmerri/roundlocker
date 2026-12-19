@@ -120,11 +120,11 @@ class Store(ShotsMixin,
             self.history.stamp = None   # (the nights it read may read otherwise now)
 
     def begin_round(self, uuid: str, *, course: str | None, players: dict[str, str | None],
-                    seats: list[str] | None = None, since_id: int | None = None) -> str:
+                    seats: list[str] | None = None, since_id: int | None = None, fresh: bool = False) -> str:
         """A round starting: its record (see round_record.Live.begin). Returns its UUID: a round a
         stopped booth left in progress, continued, keeps its own."""
         u = self.records.begin(uuid, session_id=self.session_id, course=self.course_name(course), players=players,
-                               seats=seats, since_id=since_id, now=time.time())
+                               seats=seats, since_id=since_id, now=time.time(), fresh=fresh)
         self.db.commit()
         return u
 

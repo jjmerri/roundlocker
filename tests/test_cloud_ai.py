@@ -1389,15 +1389,28 @@ async def test_late_opening_admission_and_resuming_the_same_round(proxy, resume_
         booth.store.db.close()
 
 
-@pytest.mark.parametrize("set_aside", [False, True])
-async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_the_load(proxy, set_aside):
+@pytest.mark.parametrize("set_aside, tee_course", [(False, "Wynn"), (True, "Wynn"), (True, None)])
+async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_the_load(proxy, monkeypatch,
+                                                                                        set_aside, tee_course):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
         await booth._connect_booth()
-        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        newer, pick = [True], booth._pick_round
+
+        def changed():   # (the website's settings changed since: taken up before the opener's written)
+            if newer:
+                newer.pop()
+                booth._opener_gen += 1
+
+        def picked(*a, **kw):   # (as with the account's leagues)
+            booth._take_up_settings()
+            return pick(*a, **kw)
+        monkeypatch.setattr(booth, "_take_up_settings", changed)
+        monkeypatch.setattr(booth, "_pick_round", picked)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
         uuid = booth._pending_opening.round.uuid
         assert proxy.tickets == [{"round_id": uuid, "seq": 1, "players": 1}] and booth._pending_opening.aired
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
@@ -1405,7 +1418,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         assert "already been played" not in openers[0].content.decode()
         if set_aside:   # (the tee didn't match the prepared round: a new one, but not a new hole 1)
             booth._pending_opening = None
-        hud = Hud(player_text="Ann", shot_number=1, course="Wynn", lie="Tee")
+        hud = Hud(player_text="Ann", shot_number=1, course=tee_course, lie="Tee")
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         await finish_background(booth)
         assert booth.round.uuid == uuid and booth._confirmed == (uuid, 1)
@@ -1446,6 +1459,17 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         booth._pending_opening = None
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         assert booth.round.uuid != bought
+        await booth.handle_shot(credited(booth, 1, strokes=1))
+        await finish_background(booth)
+        held, n = booth.ai.hole, len(proxy.tickets)
+        assert held == (booth.round.uuid, 1)
+        booth.round.ended = True
+
+        async def teed(timeout=None):   # (the next round teed off while the closer played)
+            booth.round.ended = False
+        monkeypatch.setattr(booth, "_drain_speech", teed)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
+        assert booth._pending_opening is None and booth.ai.hole == held and len(proxy.tickets) == n
     finally:
         await booth.ai.close()
         booth.store.db.close()

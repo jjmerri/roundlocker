@@ -239,12 +239,13 @@ class PairedEngine(Engine):
 
     def _start_round(self, r):
         loaded, self._load_hole = self._load_hole, None
-        if (loaded and (r.uuid == loaded[0] or self._same_course(loaded[1], r.course)
+        if (loaded and (r.uuid == loaded[0] or not r.course or self._same_course(loaded[1], r.course)
                         and not self._other_course(loaded[1], r.course))
                 and time.monotonic() - loaded[2] <= self.cfg.commentary.preround_ttl_seconds):
-            # The load's round set aside at the tee, the same course: its hole 1 isn't bought twice (nor
-            # once more after an admission whose answer was lost: the cloud knows it by this UUID).
-            r.uuid = loaded[0]
+            # The load's round set aside at the tee, the same course (or one unread): its hole 1 isn't
+            # bought twice (nor once more after an admission whose answer was lost: the cloud knows it
+            # by this UUID), nor its record taken for a stopped booth's round continued.
+            r.uuid, r.fresh_start = loaded[0], True
         else:
             loaded = None
         loaded = loaded if loaded and self.ai.hole == (loaded[0], 1) and self.ai.ticket else None
@@ -311,8 +312,13 @@ class PairedEngine(Engine):
                                          guessed: bool = False) -> None:
         # The opener needs a ticket: only over the load of a round started with the setup's own players
         # (hole 1 is bought then, played or not). One still being picked, or a guessed roster, waits.
-        if (not air or guessed or not self.commentary_on or not self.cfg.commentary.opener
-                or (self.round is not None and not self.round.ended)):
+        if not air or guessed or (self.round is not None and not self.round.ended):
+            return
+        before = self._opener_gen
+        self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
+        if gen == before:
+            gen = self._opener_gen
+        if not self.commentary_on or not self.cfg.commentary.opener:
             return
         await super()._prepare_speculative_round(course, names, air=True, gen=gen, slot_names=slot_names)
         p = self._pending_opening
@@ -326,6 +332,8 @@ class PairedEngine(Engine):
             return False
         if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
             await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
+            if self.round is not None and not self.round.ended or not self.commentary_on:
+                return False   # (the tee came while it played)
         key = (r.uuid, 1)
         self._load_hole = (r.uuid, r.course, time.monotonic())
         self.ai.in_play = lambda hole: hole == key and self._load_hole is not None and self._load_hole[0] == r.uuid

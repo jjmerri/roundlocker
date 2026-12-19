@@ -970,11 +970,11 @@ class Live:
         return None
 
     def begin(self, u: str, *, session_id: int | None, course: str | None, players: dict[str, str | None],
-              seats: list[str] | None, since_id: int | None, now: float) -> str:
+              seats: list[str] | None, since_id: int | None, now: float, fresh: bool = False) -> str:
         """A round starting: its record and a slot per player, the shots since `since_id` (its opening
         drives, struck before it started) moved in from practice, and the practice stretch ended.
         A round left in progress by a booth that stopped is continued (its UUID returned) when this one
-        is on the same course with the same players; any other is abandoned."""
+        is on the same course with the same players (unless `fresh`); any other is abandoned."""
         names = {n.casefold() for n in players if n and n != "unknown"}
         go_on = None
         if self.known(u):   # this round started again (a join after it was let go): it keeps its record
@@ -984,7 +984,7 @@ class Live:
                                     " AND assigned = 'live' AND uuid != ? ORDER BY started_at DESC", (u,)).fetchall():
             had = {r[0].casefold() for r in self.db.execute(
                 "SELECT name FROM round_slots WHERE round_uuid = ? AND name IS NOT NULL AND matched_by = 'booth'", (v,))}
-            if go_on is None and v not in self.mine and names and _same(c, course) and had == names \
+            if go_on is None and not fresh and v not in self.mine and names and _same(c, course) and had == names \
                     and now - (self._last_at(v) or 0) <= ROUND_SPAN_SECONDS:
                 go_on = v
             else:

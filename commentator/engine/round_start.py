@@ -121,7 +121,7 @@ class RoundStartMixin:
             r.shot_floor = min(adopted) - 1   # the drives struck before it started are its own
         # Its record, from here on every shot's (a round a stopped booth left open, continued, keeps its own).
         r.uuid = self.store.begin_round(r.uuid, course=r.course, players=dict(r.roster), seats=r.slot_names,
-                                        since_id=r.shot_floor)
+                                        since_id=r.shot_floor, fresh=r.fresh_start)
         r.loaded_folder = r.loaded_folder or self.store.round_folder(r.uuid)   # (a round continued: its folder kept)
         self._round_decision(r)   # (paired: the league pick kept with the record, or a continued round's resumed)
         self._note_tournament(r)   # a round joined mid-way already has its syncs in the log
