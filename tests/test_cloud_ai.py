@@ -1601,6 +1601,23 @@ async def test_a_load_played_from_as_it_runs_out_of_time_is_still_the_tees_round
         booth.store.db.close()
 
 
+async def test_a_round_joined_over_its_load_is_never_a_stopped_booths_continued(proxy, monkeypatch):
+    from commentator.engine.leagues import LeaguesMixin
+
+    kept = object()
+    monkeypatch.setattr(LeaguesMixin, "_resumed_pick", lambda self, names, course: kept)
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False}))
+    try:
+        assert booth._resumed_pick(["Ann"], "Wynn") is kept
+        booth._load_hole = ("u", "Wynn", time.monotonic())   # (its hole 1 not bought: joined all the same)
+        assert booth._resumed_pick(["Ann"], "Wynn") is None
+        booth._load_hole = ("u", "Wynn", time.monotonic() - booth.cfg.commentary.preround_ttl_seconds - 1)
+        assert booth._resumed_pick(["Ann"], "Wynn") is kept
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_last_closer(proxy, monkeypatch):
     from commentator.engine import paired
 

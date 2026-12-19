@@ -240,10 +240,20 @@ class PairedEngine(Engine):
         self._load_mark = None
         self._take_up_booth()   # (a change that waited for its hole)
 
+    def _load_current(self) -> bool:
+        """A load the tee would join (not past its time, unless played from)."""
+        load = self._load_hole
+        return bool(load and (time.monotonic() - load[2] <= self.cfg.commentary.preround_ttl_seconds
+                              or self._load_played(load)))
+
+    def _resumed_pick(self, names, course):
+        if self._load_current():   # (joined mid-way, it's the load's round: new, not a stopped booth's continued)
+            return None
+        return super()._resumed_pick(names, course)
+
     def _in_round(self) -> bool:
-        load = self._load_hole   # (a course loading with its hole 1 bought, or played from: a restart now would lose it)
-        return super()._in_round() or bool(load and (
-            time.monotonic() - load[2] <= self.cfg.commentary.preround_ttl_seconds or self._load_played(load)))
+        # (a course loading with its hole 1 bought, or played from: a restart now would lose it)
+        return super()._in_round() or self._load_current()
 
     def _check_setup_hole(self) -> None:
         if self.round is None or self.round.ended or self.ai.hole is None:
@@ -270,8 +280,7 @@ class PairedEngine(Engine):
 
     def _start_round(self, r):
         loaded, joined = self._load_hole, None
-        if (loaded and time.monotonic() - loaded[2] > self.cfg.commentary.preround_ttl_seconds
-                and not self._load_played(loaded)):
+        if loaded and not self._load_current():
             self._end_load("no tee for it", expired=True)
             if r.uuid == loaded[0]:   # (its opener, written a moment after, taken at the tee: not its round all the same)
                 r.uuid = str(uuid.uuid4())
