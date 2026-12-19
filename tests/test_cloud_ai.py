@@ -1395,14 +1395,15 @@ async def test_late_opening_admission_and_resuming_the_same_round(proxy, resume_
 async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_the_load(proxy, monkeypatch,
                                                                                         set_aside, tee_course):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
         await booth._connect_booth()
-        newer, pick, leagues = [], booth._pick_round, booth._leagues_ready
+        newer, pick, leagues, took = [], booth._pick_round, booth._leagues_ready, []
 
         def changed():   # (the website's settings changed since: taken up before the opener's written)
+            took.append(booth._signed_off.is_set())   # (never over the last round's closer)
             if newer:
                 newer.pop()
                 booth._opener_gen += 1
@@ -1425,7 +1426,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
         assert not proxy.tickets   # (hole 1 not bought, nor its round begun, till it's done)
         booth._signed_off.set()
         await finish_background(booth)
-        assert synced.once
+        assert synced.once and took and all(took)
         uuid = booth._pending_opening.round.uuid
         assert proxy.tickets == [{"round_id": uuid, "seq": 1, "players": 1}] and booth._pending_opening.aired
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
@@ -1456,7 +1457,7 @@ async def test_a_round_started_from_the_setup_screen_buys_hole_1_and_opens_over_
 
 async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struck(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
@@ -1481,7 +1482,7 @@ async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struc
 
 async def test_a_load_past_its_time_at_the_tee_is_not_the_tees_round(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
@@ -1503,7 +1504,7 @@ async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_
     from commentator.engine import paired
 
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
@@ -1528,9 +1529,27 @@ async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_
         booth.store.db.close()
 
 
+async def test_a_load_the_websites_settings_no_longer_open_over_buys_nothing(proxy, monkeypatch):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+
+        def turned_off():   # (the sync as it loads brought the website's opener-after-the-drive)
+            booth.cfg.commentary.preround = False
+        monkeypatch.setattr(booth, "_take_up_settings", turned_off)
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert not proxy.tickets and booth._load_hole is None and booth._pending_opening is None
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_load_not_admitted_holds_back_no_change_of_plan_and_ends_on_its_own(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False}, commentary={"preround_ttl_seconds": 0.05})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True, "preround_ttl_seconds": 0.05})
     booth = await _open_paired_engine(cfg)
     try:
         await booth._connect_booth()
@@ -1568,7 +1587,7 @@ async def test_commentary_first_granted_mid_hole_shows_once_it_starts(proxy):
 
 async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_opener_go(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     try:
@@ -1586,7 +1605,7 @@ async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_ope
 
 async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn.", "live": "A fine strike."}
     booth = await _open_paired_engine(cfg)
     hud = Hud(player_text="Ann", shot_number=1, course="Wynn", lie="Tee")
@@ -1650,7 +1669,7 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
 
 async def test_a_load_backed_out_of_while_its_opener_is_written_airs_none_of_it(proxy, monkeypatch):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
-                         screen={"ocr": False, "send_images": False})
+                         screen={"ocr": False, "send_images": False}, commentary={"preround": True})
     proxy.line_text = {"opener": "Welcome to Wynn."}
     booth = await _open_paired_engine(cfg)
     try:

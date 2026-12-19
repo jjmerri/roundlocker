@@ -370,12 +370,15 @@ class PairedEngine(Engine):
             before = self._opener_gen
             await self._bookings_ready()
             await self._leagues_ready()   # (its sync may bring the website's settings)
-            if self._opener_gen != before:
+            if self._opener_gen != before or not await self._closer_done():
                 return   # (backed out of, or the tee come, meanwhile)
+            if self._opener_gen != before or (self.round is not None and not self.round.ended):
+                return
             self._take_up_settings()   # (the website's, now: taken up later, they'd drop the opener written)
             if gen == before:
                 gen = self._opener_gen
-            if not self.commentary_on or not self.cfg.commentary.opener:
+            c = self.cfg.commentary
+            if not self.commentary_on or not c.opener or not c.preround:   # (as the website's settings now say)
                 return
             self._load_gen.set(gen)
             await super()._prepare_speculative_round(course, names, air=True, gen=gen, slot_names=slot_names)
@@ -392,16 +395,7 @@ class PairedEngine(Engine):
             return (gen is not None and gen != self._opener_gen or not self.commentary_on
                     or (self.round is not None and not self.round.ended)
                     or (self._booth_wanted is not None and self._booth_wanted[0] != "on"))   # (an off waiting)
-        if gone() or not (people := self._people(r)):
-            return False
-        if not self._signed_off.is_set():   # (the last round's closer still being written: not the load's round's)
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._signed_off.wait(), SIGN_OFF_WAIT_S)
-            if not self._signed_off.is_set():
-                return False
-        if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
-            await self._drain_speech(10)   # (the last round's closer, on its own ticket, let finish)
-        if gone():
+        if gone() or not (people := self._people(r)) or not await self._closer_done() or gone():
             return False
         key = (r.uuid, 1)
         load = self._load_hole = (r.uuid, r.course, time.monotonic())
@@ -427,6 +421,18 @@ class PairedEngine(Engine):
             return True
         log.info("Hole 1 not admitted as %s loads; the opener waits for the first drive", r.course)
         return False
+
+    async def _closer_done(self) -> bool:
+        """The last round's closer written and voiced (on its own ticket): a load's settings and hole 1
+        wait for it. False: still being written after SIGN_OFF_WAIT_S."""
+        if not self._signed_off.is_set():
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._signed_off.wait(), SIGN_OFF_WAIT_S)
+            if not self._signed_off.is_set():
+                return False
+        if self.ai.hole is not None and self.round is not None and self.ai.hole[0] == self.round.uuid:
+            await self._drain_speech(10)
+        return True
 
     def _begin_loaded(self, uuid: str, r: Round) -> None:
         """The record of a round started from GSPro's setup: a new round, never a stopped booth's continued."""
