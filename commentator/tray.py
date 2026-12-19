@@ -154,18 +154,15 @@ def wait_for_exit(pid: int, timeout: float = RESTART_WAIT_S) -> bool:
 MODE_HEADING = "How will you use RoundLocker?"
 MODES = [
     ("RoundLocker Cloud",
-     "Sign in with your RoundLocker account. Your leagues, standings and stats live on the RoundLocker "
-     "website, where players can check them on their phones. Commentary uses RoundLocker's own AI and voices, "
-     "so there are no keys to set up; it comes with a paid add-on or venue plan. For home sims and venues.",
+     "Sign in with your RoundLocker account. Leagues and stats are on the website, so players can check them on "
+     "their phones. Free for a home sim; commentary and venues are paid plans.",
      "Use RoundLocker Cloud"),
-    ("Self-hosted (your PC, your own setup)",
-     "RoundLocker runs on your PC with your own setup, and no account. Your league and stats are kept on "
-     "this PC; you can publish the stats page and live stream to your own AWS account. Commentary uses your "
-     "own AI provider keys (paid to those providers), or a fully local setup. Free for personal and other "
-     "noncommercial use only: not for a venue that charges for play.",
-     "Use it self-hosted"),
+    ("Self-hosted",
+     "No account. Runs on this PC, with stats and the live stream on this PC or your own AWS. Commentary uses "
+     "your own AI keys. Free for personal, noncommercial use.",
+     "Use self-hosted"),
 ]
-MODE_FOOTER = "You can switch later from the tray. Rounds don't move between the two."
+MODE_FOOTER = "You can switch later from the tray. Rounds don't carry over between the two."
 PAIR_TEXT = ("To sign in, approve this PC on the RoundLocker website while signed in as the account's owner. "
              "The page is open in your browser now; you can also open it on your phone. Check the page shows "
              "this code and this PC's fingerprint, then approve.")

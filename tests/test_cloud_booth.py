@@ -1569,8 +1569,8 @@ def test_the_first_starts_choice_comes_back_after_a_sign_in_that_didnt_go_throug
     assert tray.choose_mode(ui, tmp_path / "config.yaml") is None
     assert len(tries) == 2 and len(ui.offered) == 3
     heading, options, footer = ui.offered[0]
-    assert heading == tray.MODE_HEADING and [o[0] for o in options] == ["RoundLocker Cloud", "Self-hosted (your PC, your own setup)"]
-    assert footer == "You can switch later from the tray. Rounds don't move between the two."
+    assert heading == tray.MODE_HEADING and [o[0] for o in options] == ["RoundLocker Cloud", "Self-hosted"]
+    assert footer == "You can switch later from the tray. Rounds don't carry over between the two."
     assert tray.choose_mode(_Ui(picks=[1]), tmp_path / "config.yaml") == "self" and len(tries) == 2
 
 
