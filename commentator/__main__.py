@@ -1073,11 +1073,44 @@ def cmd_tray(parser, args, prof=None) -> None:
     if args.config != "config.yaml":
         parser.error("tray uses config.yaml in its home folder: pass --home instead of -c")
     with contextlib.ExitStack() as held:
+        ui = None
+        if prof is None and not args.self_test and tray.wants_mode_choice(args.home):
+            chosen = _choose_mode(args)
+            if chosen is None:
+                return
+            prof, ui = chosen
         if prof is not None:
             prof = _paired_tray(args, prof, held)
             if prof is None:
                 return
-        _tray(args, prof)
+        _tray(args, prof, ui)
+
+
+def _choose_mode(args):
+    """The first start with RoundLocker Cloud switched on (tray.wants_mode_choice): how it'll be used,
+    asked before anything is made. (The pairing made, or None for self-hosted; the windows, kept for
+    the tray), or None to end: the window closed, or another tray is running (asking already)."""
+    from . import cloud, tray
+    from .tray_ui import Ui
+
+    if not tray.single_instance():
+        return None
+    ui = Ui()
+    if not ui.ok:   # (no windows to ask in: self-hosted, as before)
+        return None, None
+    home = (Path(args.home) if args.home else tray.default_home()).resolve()
+    mode = tray.choose_mode(ui, home / "config.yaml")
+    if mode is None:
+        return None
+    if mode == "self":
+        return None, ui
+    try:
+        prof = cloud.locate()
+        cloud.check_expected(prof)
+    except cloud.CloudError as e:
+        tray.fatal(str(e))
+        sys.exit(str(e))
+    return prof, ui
 
 
 def _paired_tray(args, prof, held):
@@ -1101,7 +1134,7 @@ def _paired_tray(args, prof, held):
         sys.exit(str(e))
 
 
-def _tray(args, prof) -> None:
+def _tray(args, prof, ui=None) -> None:
     from . import cloud, tray
 
     if prof is not None:   # paired with RoundLocker Cloud: the profile is its home (commentator.cloud)
@@ -1137,9 +1170,11 @@ def _tray(args, prof) -> None:
 
     logging.info("RoundLocker %s starting in %s", current_version(), home)
     if prof is None:
-        tray.Tray(home, cfg, first_run=first).run()
-        return
-    tray.Tray(home, cfg, first_run=first, paired=prof, launch_home=launch_home).run()
+        app = tray.Tray(home, cfg, first_run=first)
+    else:
+        app = tray.Tray(home, cfg, first_run=first, paired=prof, launch_home=launch_home)
+    app.ui = ui
+    app.run()
 
 
 def _refuse(args, message: str) -> None:
@@ -1326,6 +1361,14 @@ def main() -> None:
     args = parser.parse_args()
     from . import cloud
 
+    if args.command == "tray":
+        from . import tray
+
+        if after := os.environ.pop(tray.RESTART_ENV, None):
+            try:   # (a tray restarting itself: once it's gone, its locks and the stats page's port are free)
+                tray.wait_for_exit(int(after))
+            except ValueError:
+                pass
     if args.command == "tray" and args.write_icon:
         return cmd_tray(parser, args)
     if args.command == "tray" and args.home:   # (a --home naming either folder across the rename: see appdir)

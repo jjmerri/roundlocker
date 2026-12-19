@@ -47,6 +47,8 @@ INSTALL_WARN_S = 60        # with GSPro open, the countdown (with Postpone) befo
 QUIT_GRACE_S = 15          # a Quit that hasn't ended the tray by then exits outright
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+RESTART_ENV = "ROUNDLOCKER_RESTART_AFTER"   # a tray restarting itself: the old one's process id, waited for
+RESTART_WAIT_S = 60
 
 
 # ---- the home folder ----------------------------------------------------------------------
@@ -100,6 +102,175 @@ def run_command(home: Path | None = None) -> str:
     if home is not None and Path(home).resolve() != default_home().resolve():
         cmd += f' --home "{Path(home).resolve()}"'
     return cmd
+
+
+def relaunch_command(home: Path | None = None) -> list[str]:
+    """The tray started again (as run_command: --home when it isn't the default folder)."""
+    cmd = [python_exe(windowless=True), "-m", "commentator", "tray"]
+    if home is not None and Path(home).resolve() != default_home().resolve():
+        cmd += ["--home", str(Path(home).resolve())]
+    return cmd
+
+
+def relaunch(home: Path | None, pid: int, popen=subprocess.Popen) -> None:
+    """Start a new tray for `home` (the self-hosted home it was started for, never a cloud profile's)
+    that waits for this one (`pid`) to end first (RESTART_ENV), so it gets the one-copy lock, the
+    pairing's locks and the stats page's port. It gets the environment this one was started with: the
+    RoundLocker Cloud preview switch carries over; keys a .env set here are loaded afresh."""
+    home = Path(home).resolve() if home is not None else default_home().resolve()
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    popen(relaunch_command(home), cwd=str(home if home.is_dir() else home_base()),
+          env={**appdir.STARTED_ENV, RESTART_ENV: str(pid)}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+          stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+
+
+def wait_for_exit(pid: int, timeout: float = RESTART_WAIT_S) -> bool:
+    """Wait for process `pid` to end (the tray that started this one to restart itself). Whether it did."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+        if not handle:   # (gone already)
+            return True
+        try:
+            return kernel32.WaitForSingleObject(handle, int(timeout * 1000)) == 0
+        finally:
+            kernel32.CloseHandle(handle)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:   # (someone else's: still there)
+            pass
+        time.sleep(0.2)
+    return False
+
+
+# ---- RoundLocker Cloud: how it's used, signing in ---------------------------------------------
+
+MODE_HEADING = "How will you use RoundLocker?"
+MODES = [
+    ("RoundLocker Cloud",
+     "Sign in with a RoundLocker Cloud account. Your leagues, standings, stats and booth settings live on "
+     "the website, where players can check them from their phones. Commentary uses RoundLocker's own AI and "
+     "voices, so there are no keys to set up; it comes with a paid add-on or venue plan. For home sims and "
+     "venues.",
+     "Use RoundLocker Cloud"),
+    ("On this PC only (self-hosted)",
+     "No account. Free for personal and other noncommercial use. Your league file, season and stats page "
+     "stay on this PC (unless you publish them to your own website). Commentary needs your own AI "
+     "provider keys, paid to those providers.",
+     "Use it on this PC only"),
+]
+MODE_FOOTER = "You can switch later from the tray. Rounds don't move between the two."
+PAIR_TEXT = ("To sign this PC in, open this page on a phone or computer signed in to RoundLocker Cloud as the "
+             "account's owner (it's open in your browser now). Check the page shows this code and this PC's "
+             "fingerprint, then approve it.")
+FINISH_SWITCH = "Restart RoundLocker to finish switching"
+SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
+                "This PC leaves your account on the site. The cloud leagues, history and booth settings kept on "
+                "this PC are deleted (and any earlier sign-in's copy whose rounds are all on RoundLocker Cloud); "
+                "this sign-in's season file, backups and logs stay.\n\n"
+                "RoundLocker then runs on this PC only, with your self-hosted setup as it was. It restarts to "
+                "switch.")
+UNPAIR_WAIT_S = 15   # signing out: how long the booth just stopped has to let go of the pairing
+
+
+def unpair_offer(e) -> str:
+    """Signing out didn't go through, but would with "Sign out anyway" (cloud.NotUnpaired, forceable):
+    what to say."""
+    from . import cloud
+
+    if isinstance(e, cloud.Unsent):
+        rounds = "\n".join(f"  {what}" for _, what in e.rounds[:5]) + ("\n  ..." if len(e.rounds) > 5 else "")
+        return (f"{len(e.rounds)} round(s) from this PC aren't on RoundLocker Cloud yet:\n{rounds}\n\n"
+                "Signing out now leaves them on this PC only: they'll never be sent. To send them, cancel and "
+                "leave RoundLocker running (connected to the internet) for a few minutes first.")
+    return (f"RoundLocker Cloud didn't confirm removing this PC: {e.why}.\n\n"
+            "Sign out anyway forgets the pairing on this PC; then remove this PC from the sims on the site.")
+
+
+def wants_mode_choice(home: str | Path | None) -> bool:
+    """As the tray starts for `home`: a first start (no config.yaml there yet), with RoundLocker Cloud
+    switched on and this PC not paired, asks how it'll be used before anything is made."""
+    from . import cloud
+
+    if not cloud_enabled() or cloud.marker().exists():
+        return False
+    return not ((Path(home) if home else default_home()).resolve() / "config.yaml").exists()
+
+
+def choose_mode(ui, config: Path) -> str | None:
+    """The first start's choice (wants_mode_choice): "cloud" once this PC is paired, "self" for the
+    self-hosted RoundLocker, None for the window closed. Signing in that doesn't go through comes back
+    to the choice. `config`: the self-hosted config.yaml a pairing's settings start from."""
+    from . import cloud
+
+    while True:
+        pick = ui.pick(MODE_HEADING, MODES, MODE_FOOTER)
+        if pick is None:
+            return None
+        if pick == 1:
+            return "self"
+        if sign_in(ui, config) is not None or cloud.marker().exists():
+            return "cloud"
+
+
+def sign_in_problem(e: BaseException) -> str:
+    """What to tell the user about a pairing that didn't go through."""
+    from . import cloud
+
+    if isinstance(e, cloud.TurnedDown):
+        return "Not signed in: the owner turned this PC down on the RoundLocker Cloud site."
+    if isinstance(e, cloud.Expired):
+        return "Not signed in: the code ran out before it was approved. Sign in again for a new code."
+    if isinstance(e, cloud.AlreadyPaired):
+        return "This PC is already signed in to RoundLocker Cloud (from another window). Restart RoundLocker to use it."
+    if isinstance(e, cloud.Unreachable):
+        return f"Not signed in: {e}. Check this PC's internet connection, then try again."
+    if isinstance(e, cloud.TooOld):
+        return f"Not signed in: {e} (Check for updates, in the tray menu)."
+    if isinstance(e, cloud.CloudError):
+        return f"Not signed in: {e}."
+    return f"Not signed in: something went wrong ({e!r}). The details are in logs\\tray-*.log."
+
+
+def sign_in(ui, config: Path, pair=None) -> dict | None:
+    """Pair this PC with RoundLocker Cloud (cloud.sign_in), showing its code in a window with Cancel and
+    opening the approval page in the browser; waits (call it from any thread but Tk's). The pairing
+    once it's approved, else None: cancelled, or said why not."""
+    from . import cloud
+
+    cancel = threading.Event()
+    closers: list = []
+
+    def shown(info: dict) -> None:
+        link = info["verification_uri_complete"]
+        closers.append(ui.pairing(PAIR_TEXT, info["user_code"], info["fingerprint"], link, cancel.set))
+        webbrowser.open(link)
+
+    def nap(seconds: float) -> None:
+        if cancel.wait(seconds):
+            raise cloud.Cancelled("cancelled on this PC")
+    try:
+        d = (pair or cloud.sign_in)(config=str(config), shown=shown, sleep=nap, say=log.info)
+    except cloud.Cancelled:
+        log.info("Signing in to RoundLocker Cloud: cancelled")
+        return None
+    except Exception as e:
+        log.warning("Signing in to RoundLocker Cloud failed: %r", e, exc_info=not isinstance(e, cloud.CloudError))
+        ui.error(sign_in_problem(e))
+        return None
+    finally:
+        for close in closers:
+            close()
+    log.info("Signed in to RoundLocker Cloud as %r (sim %r)", d.get("name"), d.get("sim_name"))
+    if note := cloud.left_behind_note(d):
+        log.info("%s", note)
+    return d
 
 
 def starts_with_windows() -> bool:
@@ -787,6 +958,8 @@ class Tray:
         self._quit_done = threading.Event()   # a Quit got as far as stopping the icon
         self._quit_lock = threading.Lock()
         self._live_setup = threading.Lock()
+        self._cloud_busy = threading.Lock()   # (signing in or out: one at a time)
+        self.switching = False   # paired or unpaired since it started: the switch waits for a restart
         self.publisher = AutoPublisher(self._publish_command, home, PUBLISH_AFTER_EDIT_S)
 
     def _publish_command(self) -> list[str] | None:
@@ -1561,6 +1734,120 @@ class Tray:
             finally:
                 self._quit_done.set()
 
+    # -- RoundLocker Cloud
+    def restart_blocker(self) -> str | None:
+        """Why RoundLocker can't restart itself now (to switch to or from RoundLocker Cloud), else None:
+        a round in progress (or the booth not yet saying whether one is), the live stream on, or a booth
+        this tray didn't start (whose rounds can't be seen). GSPro open between rounds is fine."""
+        booth = self.booth
+        if booth.state == "other":
+            return "another booth is running on this PC, and its rounds can't be seen from here"
+        outside = self.outside_booth()
+        if outside:
+            return "another booth is running on this PC, and its rounds can't be seen from here"
+        if outside is None:
+            return "Windows couldn't say whether another booth is running"
+        if booth.state in ("starting", "running"):
+            now = self.round_in_progress(since=booth.launched)
+            if now:
+                return "a round is in progress"
+            if now is None:
+                return "the booth hasn't said yet whether a round is in progress"
+        if not self.surely_off_air():
+            return "the live stream is on"
+        return None
+
+    def finish_switch(self, done: str = "") -> bool:
+        """Restart RoundLocker in its new mode (paired or unpaired since it started) if that's safe now
+        (restart_blocker); else say why it can't yet, with the menu's FINISH_SWITCH left to do it.
+        Whether it's restarting."""
+        self.switching = True
+        self._refresh()
+        if why := self.restart_blocker():
+            log.info("Not restarting to switch: %s", why)
+            self.info(f"{done} RoundLocker has to restart to switch, and it won't while {why}. Choose "
+                      f"\"{FINISH_SWITCH}\" in the tray menu once that's over.".strip())
+            return False
+        with self._quit_lock:
+            if self._stop.is_set():
+                return False
+        log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
+                 "from" if getattr(self, "cloud", None) is not None else "to")
+        relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+        if done:
+            self.notify(f"{done} RoundLocker is restarting.")
+        self.quit()
+        return True
+
+    def sign_in(self, *_) -> None:
+        threading.Thread(target=self._safe(self._sign_in), name="sign-in", daemon=True).start()
+
+    def _sign_in(self) -> None:
+        if not self._cloud_busy.acquire(blocking=False):
+            return
+        try:
+            d = sign_in(self.ui, self.home / "config.yaml")
+        finally:
+            self._cloud_busy.release()
+        if d is not None:
+            self.finish_switch(f"This PC is signed in to RoundLocker Cloud as {d.get('name')!r} "
+                               f"(sim {d.get('sim_name')!r}).")
+
+    def sign_out(self, *_) -> None:
+        threading.Thread(target=self._safe(self._sign_out), name="sign-out", daemon=True).start()
+
+    def _sign_out(self) -> None:
+        if not self._cloud_busy.acquire(blocking=False):
+            return
+        try:
+            out = self._unpair()
+        finally:
+            self._cloud_busy.release()
+        if out:
+            try:   # (so it starts self-hosted, not at the first start's choice, with no setup there yet)
+                prepare_home(self.launch_home)
+            except Exception:
+                log.exception("Making the self-hosted home failed")
+            self.finish_switch("This PC is signed out of RoundLocker Cloud.")
+
+    def _unpair(self) -> bool:
+        """Sign out, as SIGN_OUT_ASK says (cloud.unpair), once that's confirmed and it's safe to stop the
+        booth, which holds the pairing; with rounds not on RoundLocker Cloud yet, or it not confirming,
+        only if "Sign out anyway" is chosen. Whether it's signed out; if not, the booth runs again."""
+        from . import cloud
+
+        if self.ui is None or not self.ui.ask(SIGN_OUT_ASK):
+            return False
+        if why := self.restart_blocker():
+            self.info(f"Not signed out: {why}. Sign out once that's over.")
+            return False
+        was, force, out = self.booth.state, False, False
+        with self._quit_lock:
+            if self._stop.is_set():
+                return False
+            self.booth.stop()
+        try:
+            while not out:
+                try:
+                    cloud.unpair(self.cloud, cloud.store(), force, say=lambda text: log.info("Sign-out: %s", text),
+                                 held=("tray",), wait=UNPAIR_WAIT_S)
+                    out = True
+                except cloud.NotUnpaired as e:
+                    log.info("Not signed out: %s", e)
+                    if force or not e.forceable:
+                        self.info(f"Not signed out: {e.why}. Nothing was changed.")
+                        return False
+                    if self.ui.choose(unpair_offer(e), ["Sign out anyway", "Cancel"]) != 0:
+                        return False
+                    force = True
+        finally:
+            if not out:
+                if was in ("starting", "running"):
+                    self.booth.start()
+                else:
+                    self.booth.state = was
+        return True
+
     def notify(self, text: str) -> None:
         """A Windows notification, for things nobody asked about (they may not show: Focus assist, or
         notifications off for Python)."""
@@ -1606,6 +1893,8 @@ class Tray:
         return pystray.Menu(
             item(lambda _: self.status(), None, enabled=False),
             item(lambda _: last_backup(self.cfg), None, enabled=False),
+            item(FINISH_SWITCH, safe(lambda: threading.Thread(target=safe(self.finish_switch), daemon=True).start()),
+                 visible=lambda _: self.switching),
             item("Warnings", pystray.Menu(warning_items), visible=lambda _: bool(warnings())),
             item("Open the stats page", safe(self.open_stats), default=True, enabled=lambda _: bool(self.stats_url)),
             sep,
@@ -1624,6 +1913,10 @@ class Tray:
             item("Create a problem report", safe(self.problem_report)),
             sep,
             item("Settings...", safe(self.settings)),
+            item("Sign in to RoundLocker Cloud...", safe(self.sign_in),
+                 visible=lambda _: self.cloud is None and cloud_enabled() and not self.switching),
+            item("Sign out of RoundLocker Cloud...", safe(self.sign_out),
+                 visible=lambda _: self.cloud is not None and not self.switching),
             item("More", pystray.Menu(
                 item("Set up the live stream again (OBS)...", safe(self.setup_live),
                      visible=lambda _: self.cfg.live.enabled and self.cloud is None),
@@ -1763,7 +2056,7 @@ class Tray:
 
         from .tray_ui import Ui
 
-        self.ui = Ui(fallback=self.notify)
+        self.ui = self.ui or Ui(fallback=self.notify)   # (the first start's, which asked how it's used)
         try:
             if self.install_at_start():
                 return

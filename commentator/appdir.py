@@ -22,6 +22,9 @@ OLD_NAME = "Shotcast"
 ENV_PREFIX, OLD_ENV_PREFIX = "ROUNDLOCKER_", "SHOTCAST_"
 MOVED_MARK = ".moved-from-shotcast"   # in the new folder from the move till the paths into the old one are all fixed
 notes: list[str] = []   # what `migrate` did, for the tray's log once it has one
+# The environment this process was started with (imported before any .env is loaded or a pairing's
+# environment is cleaned): what a tray restarting itself hands the new one.
+STARTED_ENV = dict(os.environ)
 
 
 def _used(folder: Path) -> tuple[bool, bool, bool]:

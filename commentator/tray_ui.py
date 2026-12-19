@@ -248,6 +248,115 @@ class Ui:
         done.wait()
         return answer[0] if answer else None
 
+    def pick(self, heading: str, options: list[tuple[str, str, str]], footer: str = "",
+             title: str = TITLE) -> int | None:
+        """`heading` over `options` side by side, each (its name, what it means, its button), alike and
+        none picked beforehand, waiting for one (call it from any thread but Tk's): its index, None for
+        the window closed (or no windows)."""
+        if not self.ok:
+            return None
+        done, answer = threading.Event(), []
+
+        def finish(value: int | None, w) -> None:
+            if not done.is_set():
+                answer.append(value)
+                done.set()
+                w.destroy()
+
+        def show():
+            import tkinter as tk
+            from tkinter import ttk
+
+            w = tk.Toplevel(self.root)
+            w.title(title)
+            w.resizable(False, False)
+            w.attributes("-topmost", True)
+            w.protocol("WM_DELETE_WINDOW", lambda: finish(None, w))
+            f = ttk.Frame(w, padding=self.px(16))
+            f.pack(fill="both", expand=True)
+            ttk.Label(f, text=heading, font=("Segoe UI", 14, "bold")).grid(row=0, column=0, columnspan=len(options),
+                                                                          sticky="w", pady=(0, self.px(12)))
+            for i, (name, text, button) in enumerate(options):
+                box = ttk.LabelFrame(f, padding=self.px(12))
+                box.grid(row=1, column=i, sticky="nsew", padx=(0 if i == 0 else self.px(10), 0))
+                f.columnconfigure(i, weight=1, uniform="option")
+                ttk.Label(box, text=name, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+                ttk.Label(box, text=text, wraplength=self.px(260), justify="left").pack(
+                    anchor="w", pady=(self.px(6), self.px(10)), fill="both", expand=True)
+                ttk.Button(box, text=button, takefocus=False, command=lambda i=i: finish(i, w)).pack(anchor="w")
+            if footer:
+                ttk.Label(f, text=footer, wraplength=self.px(540), justify="left").grid(
+                    row=2, column=0, columnspan=len(options), sticky="w", pady=(self.px(12), 0))
+            w.update_idletasks()
+            w.geometry(f"+{max(0, (w.winfo_screenwidth() - w.winfo_reqwidth()) // 2)}"
+                       f"+{max(0, (w.winfo_screenheight() - w.winfo_reqheight()) // 3)}")
+            w.focus_force()
+            w.after(1500, lambda: w.winfo_exists() and w.attributes("-topmost", False))
+
+        def go_safely():
+            try:
+                show()
+            except Exception:
+                done.set()
+                raise
+        self.call(go_safely)
+        done.wait()
+        return answer[0] if answer else None
+
+    def pairing(self, text: str, code: str, fingerprint: str, link: str,
+                cancel: Callable[[], None], title: str = TITLE) -> Callable[[], None]:
+        """The pairing's code, this PC's fingerprint and the page to approve it on, with Cancel (which
+        calls `cancel`) and a button to open the page again; it stays up till the function returned is
+        called (any thread)."""
+        log.info("Notice: %s %s (fingerprint %s) %s", text, code, fingerprint, link)
+        if not self.ok:
+            self._fallback(f"{text} {code} (this PC's fingerprint: {fingerprint}) {link}")
+            return lambda: None
+        shown: list = []
+        closed = threading.Event()
+
+        def show():
+            import tkinter as tk
+            from tkinter import ttk
+
+            if closed.is_set():
+                return
+            w = tk.Toplevel(self.root)
+            shown.append(w)
+            w.title(title)
+            w.resizable(False, False)
+            w.attributes("-topmost", True)
+
+            def stop():
+                closed.set()
+                cancel()
+                w.destroy()
+            w.protocol("WM_DELETE_WINDOW", stop)
+            f = ttk.Frame(w, padding=self.px(14))
+            f.pack(fill="both", expand=True)
+            ttk.Label(f, text=text, wraplength=self.px(400), justify="left").pack(anchor="w")
+            ttk.Label(f, text=code, font=("Consolas", 22, "bold")).pack(pady=self.px(10))
+            ttk.Label(f, text=f"This PC's fingerprint: {fingerprint}", font=("Consolas", 11)).pack(anchor="w")
+            ttk.Label(f, text=link, foreground="#1a5fb4", cursor="hand2", wraplength=self.px(400)).pack(
+                anchor="w", pady=(self.px(8), 0))
+            f.winfo_children()[-1].bind("<Button-1>", lambda _: webbrowser.open(link))
+            ttk.Label(f, text="Waiting for approval\u2026", foreground="#555").pack(anchor="w", pady=(self.px(10), 0))
+            bar = ttk.Frame(f)
+            bar.pack(fill="x", pady=(self.px(12), 0))
+            ttk.Button(bar, text="Cancel", command=stop).pack(side="right")
+            ttk.Button(bar, text="Open the page again", command=lambda: webbrowser.open(link)).pack(
+                side="right", padx=self.px(6))
+            w.update_idletasks()
+            w.geometry(f"+{max(0, (w.winfo_screenwidth() - w.winfo_reqwidth()) // 2)}"
+                       f"+{max(0, (w.winfo_screenheight() - w.winfo_reqheight()) // 3)}")
+            w.after(1500, lambda: w.winfo_exists() and w.attributes("-topmost", False))
+
+        def close():
+            closed.set()
+            self.call(lambda: [x.destroy() for x in shown if x.winfo_exists()])
+        self.call(show)
+        return close
+
     def describe(self, text: str, go: str, title: str = TITLE) -> str | None:
         """`text` over a box to type into, waiting for it (call it from any thread but Tk's): what was
         typed (blank is fine) once `go` is pressed, None for Cancel or the window closed. Without
