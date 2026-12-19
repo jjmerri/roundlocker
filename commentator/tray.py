@@ -1868,7 +1868,13 @@ class Tray:
                 return False
             log.info("Restarting RoundLocker to switch %s RoundLocker Cloud",
                      "from" if getattr(self, "cloud", None) is not None else "to")
-            relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+            try:
+                relaunch(getattr(self, "launch_home", None) or self.home, os.getpid())
+            except Exception:
+                log.exception("Restarting RoundLocker to switch failed")
+                self.error(f"{done} RoundLocker couldn't restart itself to switch. Quit RoundLocker from the tray "
+                           "menu, then start it again.".strip())
+                return False
             self._relaunched = True
         if done:
             self.notify(f"{done} RoundLocker is restarting.")
@@ -1933,7 +1939,13 @@ class Tray:
             with self._quit_lock:
                 if self._stop.is_set():
                     return False
-                booth.stop()
+                try:
+                    booth.stop()
+                except Exception:
+                    log.exception("Stopping the booth to sign out failed")
+                    self.info("Not signed out: RoundLocker's booth didn't close. Nothing was changed; try again in "
+                              "a minute.")
+                    return False
                 stopped = True
             while not out:
                 try:
@@ -1957,6 +1969,8 @@ class Tray:
                         self.info("RoundLocker will try sending them again. Sign out once they've gone.")
                         return False
                     if pick != again:
+                        if isinstance(e, cloud.Unsent) and not e.unreadable and not cut_off:
+                            was = "running"   # (as the offer says: left running, the booth sends them)
                         return False
                     force = True
         finally:

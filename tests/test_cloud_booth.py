@@ -1407,9 +1407,9 @@ def test_a_booth_that_wont_stop_for_a_sign_out_is_watched_again_or_started_again
         t.booth.proc, t.booth._wanted, t.booth.state = None, False, "stopped"
         raise OSError("access denied")
     t.booth.stop = stuck
-    with cloud.running(t.cloud, "tray"), pytest.raises(OSError):
-        t._unpair()
-    assert cloud.marker().exists()
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    assert cloud.marker().exists() and "didn't close" in t.ui.said[-1] and "access denied" not in t.ui.said[-1]
     if alive:   # (not a second booth beside the one still running)
         assert events == [] and t.booth.proc is proc and t.booth._wanted and t.booth.state == "running"
     else:
@@ -1745,3 +1745,33 @@ def test_signing_in_without_its_window_shows_no_code_anywhere(tmp_path):
     ui.ok = False
     assert tray.sign_in(ui, tmp_path / "config.yaml", pair=lambda **kw: pytest.fail("no window to show it in")) is None
     assert "couldn't open its sign-in window" in ui.said[0]
+
+
+def test_cancelling_sign_out_to_let_rounds_send_starts_a_booth_that_had_stopped(tmp_path, api, monkeypatch):
+    from tests.test_cloud import _unsent_round
+
+    t, events = _paired_tray(api, monkeypatch, tmp_path, asks=[True], choices=[1])
+    t.booth.state = "crashed"
+    _unsent_round(t.cloud)
+    with cloud.running(t.cloud, "tray"):
+        assert t._unpair() is False
+    assert events == ["stop", "start"] and cloud.marker().exists()
+
+
+def test_a_restart_that_wont_launch_says_so_plainly(tmp_path, monkeypatch):
+    import threading
+
+    from commentator import tray
+
+    def fails(home, pid):
+        raise OSError("launch refused")
+    monkeypatch.setattr(tray, "relaunch", fails)
+    t = _switching_tray()
+    ui, quit_ = _Ui(), []
+    t.__dict__.update(info=ui.info, error=ui.error, notify=ui.info, _refresh=lambda: None,
+                      quit=lambda: quit_.append(1), switching=False, home=tmp_path, launch_home=tmp_path, cloud=None,
+                      _quit_lock=threading.Lock(), _stop=threading.Event(), _relaunched=False)
+    assert tray.Tray.finish_switch(t, "Signed out of RoundLocker Cloud.") is False
+    assert ui.said == ["Signed out of RoundLocker Cloud. RoundLocker couldn't restart itself to switch. Quit "
+                       "RoundLocker from the tray menu, then start it again."]
+    assert quit_ == [] and not t._relaunched
