@@ -32,3 +32,13 @@ def _no_desktop_windows(monkeypatch):
     from commentator import winshot
 
     monkeypatch.setattr(winshot, "coverage", lambda _title: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_app_identity(monkeypatch):
+    """Nor the app's Windows identity (winapp): only a test's fake registry or shell32 is touched."""
+    from commentator import winapp
+
+    for name in ("identify", "register"):
+        monkeypatch.setattr(winapp, name, lambda fake=None, _real=getattr(winapp, name): None if fake is None
+                            else _real(fake))

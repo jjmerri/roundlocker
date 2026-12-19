@@ -1378,9 +1378,13 @@ def main() -> None:
 
         if after := os.environ.pop(tray.RESTART_ENV, None):
             try:   # (a tray restarting itself: once it's gone, its locks and the stats page's port are free)
-                tray.wait_for_exit(int(after))
+                gone = tray.wait_for_exit(int(after))
             except ValueError:
-                pass
+                gone = True
+            if not gone:   # (not a second copy that quits seeing the first: then none would be running)
+                why = "RoundLocker couldn't restart: the RoundLocker it replaces is still closing. Start it again in a minute."
+                tray.fatal(why)
+                sys.exit(why)
     if args.command == "tray" and args.write_icon:
         return cmd_tray(parser, args)
     if args.command == "tray" and args.home:   # (a --home naming either folder across the rename: see appdir)

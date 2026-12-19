@@ -26,6 +26,14 @@ def api(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_restart_watchdog(monkeypatch):
+    """A tray restarting itself (finish_switch) never ends the test run's own process."""
+    from commentator import tray
+
+    monkeypatch.setattr(tray, "_exit_after", lambda seconds: None)
+
+
+@pytest.fixture(autouse=True)
 def _own_environment():
     """Paired startup changes os.environ itself (cloud.clean_env, the profile's .env), and the working
     directory (the profile's home): put them back."""
@@ -1297,12 +1305,38 @@ def test_a_restarted_tray_waits_for_the_one_that_started_it_to_end(tmp_path, mon
     waited, made = [], []
     _self_hosted_home(tmp_path, monkeypatch)
     monkeypatch.setenv(tray.RESTART_ENV, "4321")
-    monkeypatch.setattr(tray, "wait_for_exit", lambda pid: waited.append((pid, made[:])))
+    monkeypatch.setattr(tray, "wait_for_exit", lambda pid: waited.append((pid, made[:])) or True)
     monkeypatch.setattr(tray, "single_instance", lambda: made.append("lock") or True)
     monkeypatch.setattr(tray, "Tray", lambda *a, **kw: types.SimpleNamespace(run=lambda: made.append("tray")))
     monkeypatch.setattr(cli, "_setup_logging", lambda *a, **kw: None)
     _run(monkeypatch, "tray", "--home", str(tmp_path / "self-hosted"))
     assert waited == [(4321, [])] and made[-1] == "tray" and tray.RESTART_ENV not in os.environ
+
+
+def test_a_restarted_tray_whose_starter_wont_end_says_so_rather_than_quitting_as_a_second_copy(tmp_path, monkeypatch):
+    from commentator import tray
+
+    made, told = [], []
+    _self_hosted_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(tray.RESTART_ENV, "4321")
+    monkeypatch.setattr(tray, "wait_for_exit", lambda pid: False)
+    monkeypatch.setattr(tray, "fatal", told.append)
+    monkeypatch.setattr(tray, "single_instance", lambda: made.append("lock") or False)
+    monkeypatch.setattr(tray, "Tray", lambda *a, **kw: types.SimpleNamespace(run=lambda: made.append("tray")))
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "tray", "--home", str(tmp_path / "self-hosted"))
+    assert made == [] and "still closing" in told[0]
+
+
+def test_a_switch_waiting_for_a_restart_keeps_the_running_booth(tmp_path, monkeypatch):
+    from commentator import tray
+
+    said, restarted = [], []
+    t = types.SimpleNamespace(switching=True, info=said.append, reread_env=lambda: None,
+                              booth=types.SimpleNamespace(state="running", restart=lambda: restarted.append(1)))
+    tray.Tray.restart_booth(t)
+    assert tray.Tray.restart_unchanged(t, None) is False
+    assert restarted == [] and said == [tray.SWITCH_PENDING] * 2
 
 
 def _paired_tray(api, monkeypatch, tmp_path, **ui):

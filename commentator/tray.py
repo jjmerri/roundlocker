@@ -49,6 +49,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 RESTART_ENV = "ROUNDLOCKER_RESTART_AFTER"   # a tray restarting itself: the old one's process id, waited for
 RESTART_WAIT_S = 60
+RESTART_QUIT_S = 45        # a restart's Quit that hasn't ended the tray by then exits outright (before that wait ends)
 
 
 # ---- the home folder ----------------------------------------------------------------------
@@ -167,6 +168,8 @@ PAIR_TEXT = ("To sign in, approve this PC on the RoundLocker website while signe
              "The page is open in your browser now; you can also open it on your phone. Check the page shows "
              "this code and this PC's fingerprint, then approve.")
 FINISH_SWITCH = "Restart RoundLocker to finish switching"
+SWITCH_PENDING = (f"The booth wasn't restarted: RoundLocker has to restart to finish switching. Choose "
+                  f"\"{FINISH_SWITCH}\" in the tray menu once the round is over.")
 SIGN_OUT_ASK = ("Sign out of RoundLocker Cloud?\n\n"
                 "Your rounds, leagues and stats stay in your RoundLocker account. This PC stops sending rounds "
                 "and goes back to self-hosted, with your own setup as it was. RoundLocker restarts to switch.")
@@ -1134,6 +1137,9 @@ class Tray:
             webbrowser.open(self.stats_url)
 
     def restart_booth(self, *_) -> None:
+        if getattr(self, "switching", False):   # (a booth started now would be in the mode it's leaving)
+            self.info(SWITCH_PENDING)
+            return
         if why := self.reread_env():   # (a booth started now couldn't read it either: keep this one)
             self.info(f"The booth wasn't restarted: {why}")
             return
@@ -1156,6 +1162,9 @@ class Tray:
     def restart_unchanged(self, proc) -> bool:
         """The booth restarted if it's still the process `proc` that was checked, and Quit hasn't begun
         (held against Quit, so a booth isn't started after it stopped this one). Whether it restarted."""
+        if getattr(self, "switching", False):
+            self.info(SWITCH_PENDING)
+            return False
         if why := self.reread_env():   # (a booth started now couldn't read it either: keep this one)
             self.info(f"The booth wasn't restarted: {why}")
             return False
@@ -1888,6 +1897,7 @@ class Tray:
                            "menu, then start it again.".strip())
                 return False
             self._relaunched = True
+            threading.Thread(target=_exit_after, args=(RESTART_QUIT_S,), name="restart-watchdog", daemon=True).start()
         if done:
             self.notify(f"{done} RoundLocker is restarting.")
         self.quit()
