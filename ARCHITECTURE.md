@@ -330,6 +330,9 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
 - **`tray.py`** / **`tray_ui.py`** the Windows tray: starts and watches the booth, the menu, settings,
   updates. With RoundLocker Cloud on, a fresh install (no config.yaml, no pairing) first asks how it's
   used (`tray.wants_mode_choice`), and the menu signs in and out (see the season file's paragraph above).
+- **`winapp.py`** the app's Windows identity: the tray and booth take the AppUserModelID
+  `RoundLocker.RoundLocker` as they start, and the tray names it in HKCU (`Software\Classes\AppUserModelId`,
+  with the logo's PNG), so notifications say RoundLocker rather than Python. The installer's shortcuts carry the same ID.
 
 ### `llm/` and `tts/` (one file per provider, swapped by config)
 - `llm/`: `base.py`, `ollama_client.py`, `anthropic_client.py`, `openai_client.py`.

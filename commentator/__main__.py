@@ -1151,6 +1151,10 @@ def _tray(args, prof, ui=None) -> None:
     _setup_logging(args.verbose, "logs", name="tray")
     for note in appdir.notes:
         logging.info("%s", note)
+    if not args.self_test:
+        from . import winapp
+
+        winapp.register()
     if prof is not None:
         from .cloud import clean_env
 
@@ -1362,6 +1366,12 @@ def main() -> None:
 
     args = parser.parse_args()
     from . import cloud
+
+    if args.command in ("tray", "run"):   # (before any window or notification: shown as RoundLocker's)
+        from . import winapp
+
+        if note := winapp.identify():
+            appdir.notes.append(note)
 
     if args.command == "tray":
         from . import tray

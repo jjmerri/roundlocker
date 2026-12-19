@@ -75,8 +75,8 @@ Source: "..\..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\commentator\find_gspro.ps1"; Flags: dontcopy
 
 [Icons]
-Name: "{autoprograms}\RoundLocker"; Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\roundlocker.ico"
-Name: "{autodesktop}\RoundLocker"; Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\roundlocker.ico"; Tasks: desktopicon
+Name: "{autoprograms}\RoundLocker"; Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\roundlocker.ico"; AppUserModelID: "RoundLocker.RoundLocker"
+Name: "{autodesktop}\RoundLocker"; Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayArgs}"; WorkingDir: "{app}"; IconFilename: "{app}\roundlocker.ico"; AppUserModelID: "RoundLocker.RoundLocker"; Tasks: desktopicon
 
 [Registry]
 ; The same value the tray's "Start with Windows" sets; an update keeps whatever the user chose there
@@ -90,6 +90,8 @@ Root: HKCU; Subkey: "Software\RoundLocker"; ValueType: dword; ValueName: "CheckF
 Root: HKCU; Subkey: "Software\RoundLocker"; Flags: uninsdeletekey
 ; The GSPro folder from the GSPro page: the tray points config.yaml at it when it changes.
 Root: HKCU; Subkey: "Software\RoundLocker"; ValueType: string; ValueName: "GSProDir"; ValueData: "{code:GSProDir}"; Check: HaveGSProDir
+; The name and icon Windows shows for the app's notifications, written by the tray as it starts (commentator\winapp.py).
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\RoundLocker.RoundLocker"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "{#TrayArgs}"; WorkingDir: "{app}"; Description: "Start RoundLocker"; Flags: nowait postinstall skipifsilent
