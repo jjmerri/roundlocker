@@ -1528,6 +1528,44 @@ async def test_a_load_keeps_its_hole_through_a_change_of_plan_and_waits_for_the_
         booth.store.db.close()
 
 
+async def test_a_load_not_admitted_holds_back_no_change_of_plan_and_ends_on_its_own(proxy):
+    cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
+                         screen={"ocr": False, "send_images": False}, commentary={"preround_ttl_seconds": 0.05})
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        proxy.admissions = [httpx.Response(503, json={}), httpx.Response(503, json={})]
+        await booth._prepare_speculative_round("Wynn", ["Ann"], gen=booth._opener_gen, slot_names=["Ann"])
+        await finish_background(booth)
+        assert booth._load_hole is not None and not booth.ai.ticket and not booth._mid_hole()
+        await asyncio.sleep(0.1)
+        assert booth._load_hole is None and booth.ai.hole is None   # (no tee came for it)
+        booth._booth_state("not_in_plan", "No booth allowance available for this account (not_in_plan)")
+        assert not booth.commentary_on
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_commentary_first_granted_mid_hole_shows_once_it_starts(proxy):
+    booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
+                                                     commentary={"opener": False}))
+    try:
+        r = booth._build_round(["Ann"], None, {}, False)
+        booth._start_round(r)
+        booth._confirm(r)   # (the drive played as the booth was still asking)
+        await booth.ai.sync()
+        booth._booth_state("on", booth.ai.plan)
+        assert not booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) is None
+        r.seq = 2
+        booth._confirm(r)
+        assert booth.commentary_on and cloud_booth.commentary(booth.cfg.log_dir, 0) == "on"
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_a_round_joined_after_its_load_keeps_hole_1_and_lets_the_loads_opener_go(proxy):
     cfg = profile_config(source={"type": "gspro_log", "gspro_log_truth": False}, health={"enabled": False},
                          screen={"ocr": False, "send_images": False})

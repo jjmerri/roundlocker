@@ -55,6 +55,7 @@ class PairedEngine(Engine):
         self._opened_round: str | None = None
         self._load_hole: tuple[str, str | None, float] | None = None   # (uuid, course, when): hole 1 bought at the load
         self._load_mark: int | None = None   # (the speech before its opener: dropped if the load's backed out of)
+        self._load_asking = False   # (its hole 1 being asked for)
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
@@ -407,15 +408,20 @@ class PairedEngine(Engine):
         self._load_mark = None
         self.ai.in_play = lambda hole: hole == key and self._load_hole is load
         self.ai.select(*key, people)
-        await self.ai.admit()
+        self._load_asking = True
+        try:
+            await self.ai.admit()
+        finally:
+            self._load_asking = False
         if self._load_hole is not load:   # (backed out of, or the tee came, as it was asked)
             if self.ai.hole == key and (self.round is None or self.round.ended):
                 self.ai.leave()
             return False
+        # (bought or not, a load with no tee for it ends: a change waiting for its hole isn't held for ever)
+        asyncio.get_running_loop().call_later(self.cfg.commentary.preround_ttl_seconds, self._load_expired, load)
         if self.ai.hole == key and self.ai.ticket and not self.ai.suppressed("opener"):
             # The round's record begins with its load: what's said over it is the round's, as it's said.
             self._begin_loaded(r.uuid, r)
-            asyncio.get_running_loop().call_later(self.cfg.commentary.preround_ttl_seconds, self._load_expired, load)
             self._load_mark = self.speech.exchange_mark() if self.speech is not None else None
             log.info("Hole 1 admitted as %s loads (%d player(s)): the opener airs over the load", r.course, people)
             return True
@@ -496,15 +502,19 @@ class PairedEngine(Engine):
 
     def _tell_tray(self) -> None:
         # What's taken up shows: commentary on for the hole in play stays on (it can still be muted) till
-        # the off is taken up, and one granted mid-hole shows once it starts, next hole.
+        # the off is taken up, and one granted mid-hole shows once it starts, next hole (the first one too:
+        # till then the tray's still asking).
         taken = self._booth_taken
         said = taken if taken == "on" or (self._booth == "on" and taken is not None) else self._booth
+        if taken is None and said == "on":
+            return
         if said is not None:   # (off_web: the website's booth settings, not a mute or the overlay)
             cloud_booth.set_commentary(self.cfg.log_dir, "off_web" if said == "on"
                                        and not self.cfg.commentary.enabled else said)
 
     def _mid_hole(self) -> bool:
-        if self._load_hole is not None and self.ai.hole == (self._load_hole[0], 1):   # (bought as it loads)
+        if (self._load_hole is not None and self.ai.hole == (self._load_hole[0], 1)
+                and (self.ai.ticket or self._load_asking)):   # (bought, or being bought, as it loads)
             return True
         r = self.round
         if r is not None and r.ended:   # (its closer still to be voiced on the last hole's ticket)
