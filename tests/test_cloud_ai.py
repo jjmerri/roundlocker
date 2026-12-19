@@ -1452,10 +1452,12 @@ async def test_a_load_whose_admission_answer_was_lost_or_backed_out_of(proxy, mo
         booth.round.ended = True
         await booth._prepare_speculative_round("Wynn", ["Ann"], slot_names=["Ann"])
         bought = booth._pending_opening.round.uuid
+        monkeypatch.setattr(booth.speech, "is_idle", lambda: True)
+        assert booth._in_round() and not super(type(booth), booth)._in_round()   # (loading, hole 1 bought: no restart now)
         await booth._finish_voice(booth.round)   # (the last round's closer done: the new hole 1 stays)
         assert booth.ai.hole == (bought, 1)
         booth._setup_shown()   # (backed out of that load)
-        assert booth.ai.hole is None
+        assert booth.ai.hole is None and booth._load_hole is None
         booth._pending_opening = None
         await booth.handle_round_start(RoundStartEvent(hud=hud))
         assert booth.round.uuid != bought

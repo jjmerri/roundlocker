@@ -128,8 +128,8 @@ About $0.40-0.60 per 18-hole round with the default cloud models,
 or $0 fully local.
 
 On a PC paired with **RoundLocker Cloud** (not released yet), RoundLocker supplies the models and streams the Google
-voices selected in the booth settings; no provider keys are needed. Starting a round from GSPro's
-setup screen buys the opening hole as the course loads (charged even if you back out), so the opener
+voices selected in the booth settings; no provider keys are needed. With the booth setting "Early
+opener from GSPro's setup screen" on, starting a round from GSPro's setup screen buys the opening hole as the course loads (charged even if you back out), so the opener
 plays over the load; any other hole is charged once GSPro accepts a stroke on it. If there's no allowance for the
 next hole, the tray explains why commentary is quiet and shots keep recording. An already admitted
 hole can finish. Sign in to RoundLocker Cloud, or out, from the tray; RoundLocker restarts itself to

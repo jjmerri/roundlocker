@@ -36,8 +36,8 @@ code, run it from a clone:
 
    **Paired with RoundLocker Cloud:** skip the provider keys. The booth uses the account's models
    and Google voices; install the `jev` extra for Full-preset minimap reads when running from source
-   (the Windows app includes it). Starting a round from GSPro's setup screen
-   buys the opening hole as the course loads (charged even if you back out) and the opener plays over
+   (the Windows app includes it). With the booth setting "Early opener from GSPro's setup screen" on
+   (`commentary.preround`), starting a round from GSPro's setup screen buys the opening hole as the course loads (charged even if you back out) and the opener plays over
    the load; every other hole is charged only after GSPro accepts a stroke on it. If a hole can't be admitted, check the tray for the reason; shots still
    record. If the account gains a booth, commentary can start without restarting the PC app. The
    plan decides whether there's commentary; the tray shows its answer, and **Mute commentary for

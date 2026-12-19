@@ -942,11 +942,12 @@ class Live:
         u = (record if self.known(record) else None) or self.round or self._practice(session_id, at, course)
         return u, self.slot(u, player)
 
-    def place_line(self, session_id: int | None, at: float) -> str:
-        """A new line on no shot: the round being played, the one just ended (its closer), else practice."""
+    def place_line(self, session_id: int | None, at: float, kind: str | None = None) -> str:
+        """A new line on no shot: the round being played, the one just ended (its closer; never the next
+        round's opener, aired over its load), else practice."""
         if self.round:
             return self.round
-        if self.closing and at - self.closing[1] <= CLOSER_SECONDS:
+        if self.closing and at - self.closing[1] <= CLOSER_SECONDS and kind != "opener":
             return self.closing[0]
         return self._practice(session_id, at, None)
 

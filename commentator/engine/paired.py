@@ -214,6 +214,11 @@ class PairedEngine(Engine):
                 self.ai.leave()
             self._load_hole = None
 
+    def _in_round(self) -> bool:
+        load = self._load_hole   # (a course loading with its hole 1 bought: a restart now would lose it)
+        return super()._in_round() or bool(
+            load and time.monotonic() - load[2] <= self.cfg.commentary.preround_ttl_seconds)
+
     def _check_setup_hole(self) -> None:
         if self.round is None or self.round.ended or self.ai.hole is None:
             raise Quiet("Waiting for the first accepted stroke")
