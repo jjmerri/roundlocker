@@ -205,6 +205,10 @@ def unpair_offer(e, cut_off: bool = False) -> str:
             send = (f"RoundLocker Cloud turned down {len(e.given_up)} of them, so RoundLocker stopped sending "
                     f"those. Choose \"{SEND_AGAIN}\" to have RoundLocker try them again, then sign out once "
                     "they've gone.")
+        elif cut := sum(what == "in progress" for _, what in e.rounds):
+            send = (f"{cut} of them stopped part-way through, when RoundLocker did, and only go once they're "
+                    "over. To send them, choose Cancel, then finish that round or start your next one, and leave "
+                    "RoundLocker running, connected to the internet, for a few minutes. Then sign out again.")
         else:
             send = ("To send them, choose Cancel and leave RoundLocker running, connected to the internet, for a "
                     "few minutes. Then sign out again. If they still haven't gone, RoundLocker Cloud may need a newer "
@@ -1692,12 +1696,13 @@ class Tray:
         finally:
             self._refresh()
 
-    def apply_update(self, *_) -> None:
+    def apply_update(self, *_) -> bool:
+        """Whether it's installing (this app quits for it); False if not, as another's already under way."""
         if not self.update:
-            return
+            return False
         with _taking_turns(self):
             if _restarting(self):
-                return
+                return False
             self._installing = True   # (nothing's started as it installs: the booth stays stopped)
         was = self.booth.state
         try:
@@ -1719,6 +1724,7 @@ class Tray:
                     self.booth.state = was
             raise
         self.quit()
+        return True
 
     def _install(self, version: str, installer: Path) -> None:
         """Back the season up and run the installer, which closes this app (the booth already stopped)."""
@@ -1797,12 +1803,11 @@ class Tray:
             log.info("Installing the update to %s: GSPro's been closed %d minutes", version, (now - self._gspro_at) // 60)
         updater.mark_auto(self.home / "updates", version)
         try:
-            self.apply_update()
+            return self.apply_update()
         except Exception:
             log.exception("Installing the update to %s failed", version)
             self.notify(f"RoundLocker {version} didn't install: choose Restart to update in the menu.")
             return False
-        return True
 
     def _clear_to_install(self, version: str) -> bool:
         """Nothing an install would interrupt: no round, the stream surely off air, no booth this tray

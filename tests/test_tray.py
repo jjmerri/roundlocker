@@ -292,8 +292,7 @@ def test_an_update_backs_up_the_season_first_and_publishes_once_it_took(tmp_path
         tray.Tray.apply_update(app)
     assert order == ["stop", ("installing", True)]
     order.clear()
-    tray.Tray.apply_update(app)   # (quit already: no install)
-    assert order == []
+    assert tray.Tray.apply_update(app) is False and order == []   # (quit already, or another install: not this one)
     del app._stop
     monkeypatch.setattr(updater, "install", broken)
     app.booth.state = "other"   # another's booth: not one of this tray's started beside it
@@ -357,7 +356,7 @@ def test_a_downloaded_update_installs_itself_once_gspro_has_been_closed_a_while(
 
     clock, running, applied = [0.0], [True], []
     app = SimpleNamespace(home=tmp_path, _clock=lambda: clock[0], _gspro_at=0.0, round_in_progress=lambda: None,
-                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1),
+                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1) or True,
                           booth=SimpleNamespace(state="running", proc=SimpleNamespace(pid=7)),
                           update=(SimpleNamespace(version="0.2.0"), tmp_path / "x.exe"),
                           struck_ago=lambda: 0.0, ui=None)
@@ -379,6 +378,13 @@ def test_a_downloaded_update_installs_itself_once_gspro_has_been_closed_a_while(
     app.booth.state, others[:] = "running", [(7, 1), (9, 2)]
     assert not idle(100.0 + tray.IDLE_INSTALL_S)             # one started since, not from here
     others[:] = [(7, 1), (8, 7)]                             # (a venv's python.exe hands over to the real one)
+    app.apply_update = lambda: applied.append(0) or False     # (another install under way: this one isn't it)
+    assert not idle(100.0 + tray.IDLE_INSTALL_S) and applied == [0]
+    applied.clear()
+    for f in tmp_path.rglob("*"):   # (as if not tried: the test goes on)
+        if f.is_file() and f.suffix != ".exe":
+            f.unlink()
+    app.apply_update = lambda: applied.append(1) or True
     assert idle(100.0 + tray.IDLE_INSTALL_S) and applied == [1]
     assert not idle(200.0 + tray.IDLE_INSTALL_S) and applied == [1]   # tried once
 
@@ -394,7 +400,7 @@ def test_an_update_installs_with_gspro_open_after_a_countdown_once_nobodys_playe
         shown.append(text)
         return answers.pop(0)()
     app = SimpleNamespace(home=tmp_path, _clock=lambda: clock[0], _gspro_at=0.0, round_in_progress=lambda: False,
-                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1),
+                          surely_off_air=lambda: True, apply_update=lambda: applied.append(1) or True,
                           booth=SimpleNamespace(state="running", proc=SimpleNamespace(pid=7)),
                           update=(SimpleNamespace(version="0.2.0"), tmp_path / "x.exe"),
                           struck_ago=lambda: struck[0], ui=SimpleNamespace(ok=True, countdown=countdown))

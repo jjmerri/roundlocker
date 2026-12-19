@@ -1729,6 +1729,8 @@ def test_sign_out_offer_says_which_rounds_waiting_wont_send():
     assert "leave RoundLocker running" in tray.unpair_offer(e) and tray.SEND_AGAIN not in tray.unpair_offer(e)
     e = cloud.Unsent("x", [("a", "round 1"), ("b", "round 2")], {"a"})
     assert "turned down 1 of them" in tray.unpair_offer(e) and tray.SEND_AGAIN in tray.unpair_offer(e)
+    e = cloud.Unsent("x", [("a", "in progress"), ("b", "round 2")])   # (cut off by a booth that stopped)
+    assert "1 of them stopped part-way" in tray.unpair_offer(e) and "start your next one" in tray.unpair_offer(e)
 
 
 def test_rounds_the_site_refused_too_often_are_the_ones_given_up(tmp_path):
