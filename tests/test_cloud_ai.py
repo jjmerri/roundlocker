@@ -1137,6 +1137,49 @@ async def test_a_bay_without_commentary_says_why_and_asks_again_every_minute(pro
         booth.store.db.close()
 
 
+async def test_a_booth_at_its_limit_finishes_the_hole_then_records_only_and_asks_every_minute(proxy):
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False}, commentary={"opener": False})
+    booth = await _open_paired_engine(cfg)
+    try:
+        await booth._connect_booth()
+        r = booth._build_round(["Ann"], None, {}, False)
+        booth._start_round(r)
+        booth._confirm(r)
+        proxy.sync_responses += [httpx.Response(200, json={"booth": {**proxy.booth, "stopped": "finish_only"}})]
+        waits = []
+
+        async def wait(delay):
+            waits.append(delay)
+            assert booth.commentary_on and cloud_booth.commentary(cfg.log_dir, 0) == "on"   # (the hole's still)
+            r.seq = 2
+            booth._confirm(r)   # (the hole over: recording only, till it's allowed again)
+            assert not booth.commentary_on and cloud_booth.commentary(cfg.log_dir, 0) == "unavailable"
+        await booth._connect_booth(sleep=wait, recheck=True)
+        assert waits == [60] and booth._booth == "on"   # (asked again a minute on: allowed again)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
+async def test_a_suspended_league_says_so_not_that_its_not_in_the_plan(proxy):
+    proxy.sync_responses += [httpx.Response(200, json={"booth": None})]
+    cfg = profile_config(source={"type": "gspro_log"}, health={"enabled": False})
+    booth = await _open_paired_engine(cfg)
+    real = proxy.backend.hook
+    proxy.backend.hook = lambda req: httpx.Response(403, json={"error": "league_suspended", "action": "wait"}) \
+        if req.url.path.endswith("/pass") else real(req)
+    reasons = []
+
+    async def wait(delay):
+        reasons.append(booth.commentary_unavailable)
+    try:
+        await booth._connect_booth(sleep=wait)
+        assert "league_suspended" in reasons[0] and cloud_booth.commentary(cfg.log_dir, 0) == "on"
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
+
+
 async def test_commentary_starts_and_stops_between_holes_never_mid_hole(proxy, caplog):
     booth = await _open_paired_engine(profile_config(source={"type": "gspro_log"}, health={"enabled": False},
                                                      commentary={"opener": False}))
@@ -1550,6 +1593,7 @@ async def test_a_load_whose_opener_never_aired_opens_after_a_drive_already_struc
         monkeypatch.setattr(booth, "_adopt_quick_openers", struck)
         await booth.handle_round_start(RoundStartEvent(hud=Hud(player_text="Ann", shot_number=1, course="Wynn",
                                                                lie="Tee")))
+        assert not booth._skip_opening_preshot   # (the drive's gone: the next shot's setup is said)
         await finish_background(booth)
         openers = [req for req in proxy.requests if json.loads(req.content).get("role") == "opener"]
         assert len(openers) == 2 and "already been played" in openers[1].content.decode()

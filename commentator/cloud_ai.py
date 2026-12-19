@@ -76,6 +76,10 @@ class NoBooth(Quiet):
     pass
 
 
+class FinishOnly(Quiet):
+    """The allowance is at a limit: the hole in play (its ticket) finishes, no new one is admitted."""
+
+
 class AdmissionRefused(Quiet):
     """All waiters receive the same exception from one admission task."""
     recorded = False
@@ -278,6 +282,8 @@ class CloudAI:
                 raise NoBooth("No booth allowance available for this account (not_in_plan)")
             self._preset(booth)
             self.plan = f"{booth.get('state') or 'unknown'} allowance, {booth['preset']} preset"
+            if booth.get("stopped") == "finish_only":
+                raise FinishOnly("Booth allowance used up: the hole in play finishes (finish_only)")
         self.ready = True
         if self.suspended.is_set():
             self.suspended.clear()

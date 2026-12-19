@@ -11,8 +11,8 @@ from contextvars import ContextVar
 from .common import log
 from .core import Engine
 from .. import appdir, cloud_booth
-from ..cloud_ai import (OFF_BAY, AdmissionRefused, CloudAI, Hole, NoBooth, Quiet, QuietHole, enforce_stream,
-                        refusal_reason)
+from ..cloud_ai import (OFF_BAY, AdmissionRefused, CloudAI, FinishOnly, Hole, NoBooth, Quiet, QuietHole,
+                        enforce_stream, refusal_reason)
 from ..minimap import JevMinimap
 from ..prompt_log import PromptLog
 from ..round import Round
@@ -317,10 +317,11 @@ class PairedEngine(Engine):
         if loaded and r.uuid == loaded[0] and r.seq == 1 and not r.ended:
             # Hole 1 was bought as the round loaded: it's in play from the tee, no drive needed.
             self._confirmed = (r.uuid, 1)
-            self._skip_opening_preshot = self.cfg.commentary.opener   # (the opener has the first tee)
+            struck = bool(self._opening_fire or self._quick_fires)
+            self._skip_opening_preshot = self.cfg.commentary.opener and not struck   # (the opener has the first tee)
             self._admit(r)   # (more players at the tee than the setup screen read)
             # An opener the load didn't air: for after the drive if one was already struck.
-            self._hole_admitted((r.uuid, 1), before_drive=not (self._opening_fire or self._quick_fires))
+            self._hole_admitted((r.uuid, 1), before_drive=not struck)
         elif loaded:
             self.ai.leave()
         adopted = (self._opening_fire or self._quick_fires) and any(self._played_here(r, rec) for _, rec, _, _ in self._fire_rows.values())
@@ -480,7 +481,8 @@ class PairedEngine(Engine):
             try:
                 await self.ai.sync()
             except Quiet as exc:
-                if recheck and not isinstance(exc, NoBooth):
+                answer = isinstance(exc, (NoBooth, FinishOnly))   # (the cloud's word, not a failed ask)
+                if recheck and not answer:
                     if self.ai.stopped:   # (the pairing gone: nothing more to say, now or later)
                         self._pairing_gone(str(exc))
                     return
@@ -491,11 +493,13 @@ class PairedEngine(Engine):
                     state = await self._why_no_booth()
                     if state == "off_bay":
                         reason = OFF_BAY
+                    elif self._why and self._why[0] == "suspended":
+                        reason = refusal_reason("league_suspended")
                 self._booth_state(state, reason)
                 if self.ai.stopped:
                     return
-                await sleep(NO_BOOTH_S if isinstance(exc, NoBooth) else delay)
-                delay = 1 if isinstance(exc, NoBooth) else min(delay * 2, 300)
+                await sleep(NO_BOOTH_S if answer else delay)
+                delay = 1 if answer else min(delay * 2, 300)
             else:
                 self._why = None
                 self._booth_state("on", self.ai.plan)
