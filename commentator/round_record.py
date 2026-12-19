@@ -318,7 +318,15 @@ def _round_groups(db: sqlite3.Connection, table: str) -> tuple[list[dict[str, An
     groups: list[dict[str, Any]] = []
     of_row: dict[int, int] = {}
     by_uuid: dict[str, dict[str, Any]] = {}
+    shown = None
+    if table == "rounds" and online_hidden(db):
+        # A round with a side played on another PC hidden is numbered and ended as it is over every
+        # side (round_rows, which the page's edits check), and keeps its other sides.
+        shown = {u for (u,) in db.execute("SELECT DISTINCT round_uuid FROM rounds")}
+        table = "main.rounds"
     for r in db.execute(f"SELECT id, session_id, ended_at, course, round_uuid FROM {table} ORDER BY ended_at, id"):
+        if shown is not None and r["round_uuid"] not in shown:
+            continue
         if (g := by_uuid.get(r["round_uuid"])) is None:
             g = by_uuid[r["round_uuid"]] = {"round": r["id"], "end": r["ended_at"], "course": r["course"],
                                             "session": r["session_id"]}
@@ -383,9 +391,18 @@ def _late_gimmes(db: sqlite3.Connection, groups: list[dict[str, Any]], owner: di
 _HOLE = re.compile(r"Hole (\d+)")
 
 
+def online_hidden(db: sqlite3.Connection) -> bool:
+    """Whether stats_web.connect's views leave out what was played on another PC (GSPro online)."""
+    try:
+        row = db.execute("SELECT online_hidden FROM temp.site_filter").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return bool(row and row[0])
+
+
 def _mode(db: sqlite3.Connection, table: str) -> str:
     """Which of a record digest's two halves `table` (a shots or rounds table) reads: "every" row, or
-    the "kept" ones (excluded = 0) that stats_web.connect's views leave."""
+    the "kept" ones (excluded = 0, and not online when online_hidden) that stats_web.connect's views leave."""
     if table.startswith("main."):
         return "every"
     view = db.execute("SELECT 1 FROM temp.sqlite_master WHERE type = 'view' AND name = 'shots'").fetchone()
@@ -408,9 +425,13 @@ def record_shots(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         each), gimme_at: the first of ids to log one (None with none)."""
     from . import stats_cache
 
-    have_ex = {t: "excluded" in {r[1] for r in db.execute(f"PRAGMA main.table_info({t})")} for t in ("shots", "rounds")}
-    s_ex = "excluded" if have_ex["shots"] else "0"
-    r_ex = "excluded" if have_ex["rounds"] else "0"
+    have = {t: {r[1] for r in db.execute(f"PRAGMA main.table_info({t})")} for t in ("shots", "rounds")}
+    hide = online_hidden(db)   # (out of the kept half too, as the views leave them out)
+
+    def out_of_stats(t: str) -> str:
+        return " OR ".join([c for c in ("excluded",) if c in have[t]]
+                           + (["online"] if hide and "online" in have[t] else [])) or "0"
+    s_ex, r_ex = f"({out_of_stats('shots')})", f"({out_of_stats('rounds')})"
     # The league's names the views show (stats_web.connect), so a digest's course and players match
     # theirs. (The cache's stamp covers them.)
     try:
@@ -484,7 +505,10 @@ def record_shots(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
         out = {}
         for u in keys:
             every = digest([r[:2] for r in rows[u]], [s[:8] for s in shots[u]])
-            kept = digest([r[:2] for r in rows[u] if not r[2]], [s[:8] for s in shots[u] if not s[8]])
+            # (a round is left out or deleted whole: one with a side kept is numbered and ended over all
+            # its sides, as round_groups does when online ones are hidden, and keeps its kept shots)
+            kept = digest([r[:2] for r in rows[u]] if any(not r[2] for r in rows[u]) else [],
+                          [s[:8] for s in shots[u] if not s[8]])
             out[u] = {"every": every, "kept": kept}
         return out
 

@@ -9250,6 +9250,10 @@ def test_an_online_player_with_only_inferred_scores_stops_before_a_hole_they_had
     assert r.stats_through == 2 and r.cut_short == {"Bsizzle"}
     assert r.player_stats("Bsizzle", e.state.shots).scores == {1: 4}
     assert r.player_stats("Tacobill", e.state.shots).scores == {1: 4, 2: 3}
+    # Stored marked as played on another PC (the stats page can hide them), this PC's player not.
+    db = e.store.db
+    assert sorted(map(tuple, db.execute("SELECT side, online FROM rounds"))) == [("Bsizzle", 1), ("Tacobill", 0)]
+    assert sorted(map(tuple, db.execute("SELECT player, online FROM player_rounds"))) == [("Bsizzle", 1), ("Tacobill", 0)]
 
 
 def test_a_round_with_no_online_player_keeps_its_cutoff_on_quit(tmp_path):

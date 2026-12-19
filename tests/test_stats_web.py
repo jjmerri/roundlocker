@@ -8,7 +8,7 @@ import urllib.request
 
 import pytest
 
-from commentator import stats_site, stats_web
+from commentator import round_record, stats_site, stats_web
 from commentator.models import Line
 from commentator.sources.gspro_log import M_TO_YD
 from commentator.store import Store
@@ -1223,6 +1223,68 @@ def test_the_local_page_can_exclude_a_round_and_delete_one(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("bob_end, shown_as", [(99, (1, 100)), (100.5, (2, 100.5))])
+def test_online_rounds_are_tagged_and_the_local_page_can_hide_them_from_the_stats(tmp_path, bob_end, shown_as):
+    # Ann played here; Bob on another PC (GSPro online): his side, card and shots are marked online.
+    # His side was recorded first, ending first or last: the round's number and end on the page stay.
+    path, db = _db(tmp_path)
+    nine = json.dumps({str(h): PARS[str(h)] for h in range(1, 10)})
+    for side, online, drive, end in (("Bob", 1, 330, bob_end), ("Ann", 0, 250, 100)):
+        db.execute("INSERT INTO rounds (session_id, ended_at, date, course, side, holes, holes_played, gross, scores,"
+                   " hole_pars, is_league, online) VALUES (1, ?, '2026-10-16', 'Pebble', ?, 9, 9, 36, ?, ?, 0, ?)",
+                   (end, side, nine, json.dumps(PARS), online))
+        db.execute("INSERT INTO player_rounds (session_id, ended_at, player, course, scores, hole_pars, is_league,"
+                   " holes_played, online) VALUES (1, 101, ?, 'Pebble', ?, ?, 0, 9, ?)", (side, nine, json.dumps(PARS), online))
+        _shot(db, side, ts=90, course="Pebble", club="DR", shot_number=1, lie_before="tee", total_yards=drive, online=online)
+    db.execute("INSERT INTO round_records (uuid, kind, session_id, course, started_at, ended_at, state, assigned)"
+               " VALUES ('r1', 'round', 1, 'Pebble', 80, 101, 'finished', 'live')")
+    for table, col in (("rounds", "round_uuid"), ("player_rounds", "round_uuid"), ("shots", "record_uuid")):
+        db.execute(f"UPDATE {table} SET {col} = 'r1'")
+    db.commit()
+    server = stats_web.make_server(path, port=0, site=tmp_path / "site")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def post(body, url="/api/settings/online"):
+        return json.loads(urllib.request.urlopen(urllib.request.Request(
+            base + url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})).read())
+
+    def summary():
+        version = json.loads(urllib.request.urlopen(base + "/latest.json").read())["version"]
+        return json.loads(urllib.request.urlopen(f"{base}/v/{version}/summary-all.json").read())
+    try:
+        s = summary()   # shown by default, tagged
+        assert s["has_online"] and s["online_shown"]
+        assert sorted((r["side"], r["online"]) for r in s["rounds"]) == [("Ann", False), ("Bob", True)]
+        assert sorted(p["name"] for p in s["players"]) == ["Ann", "Bob"]
+        with pytest.raises(urllib.error.HTTPError) as e:
+            post({"shown": "no"})
+        assert e.value.code == 400
+        assert post({"shown": False}) == {"online_shown": False}
+        s = summary()   # hidden: Bob's side, card and shots are out of every stat; Ann's round is as it was
+        assert s["has_online"] and not s["online_shown"]
+        assert [(r["side"], r["online"], r["players"]) for r in s["rounds"]] == [("Ann", False, ["Ann"])]
+        assert [(p["name"], p["longest_drive"]) for p in s["players"]] == [("Ann", 250)]
+        # (still the round its edits name: Ann's is left out of the stats and back)
+        r = s["rounds"][0]
+        assert (r["round"], r["round_end"]) == shown_as
+        post({"excluded": True, "ended": r["round_end"]}, f"/api/rounds/{r['round']}/excluded")
+        assert summary()["rounds"] == []
+        post({"excluded": False, "ended": r["round_end"]}, f"/api/rounds/{r['round']}/excluded")
+        with stats_web.connect(path) as ro:   # (the site published from this PC too)
+            assert "online_shown" not in stats_web.summary(ro)
+            assert [r[0] for r in ro.execute("SELECT player FROM shots")] == ["Ann"]
+            # (and the digests the build reads its rounds' shots through, cached or not)
+            assert [d["players"] for d in round_record.round_shots(ro).values()] == [["Ann"]]
+            assert set(round_record.shot_rounds(ro).values()) == {shown_as[0]}   # (her shots: her card's round)
+        assert db.execute("SELECT COUNT(*) FROM rounds WHERE online = 1").fetchone()[0] == 1   # (kept in the file)
+        post({"shown": True})
+        s = summary()
+        assert sorted(r["side"] for r in s["rounds"]) == ["Ann", "Bob"] and s["online_shown"]
+    finally:
+        server.shutdown()
 
 
 def test_a_rounds_rows_take_its_own_late_gimme_and_its_lines_from_before_a_restart(tmp_path):

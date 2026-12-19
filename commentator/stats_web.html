@@ -1404,7 +1404,12 @@ function renderPlayer(p) {
   const others = state.data.players.filter(x => x.name !== p.name);
   const links = [only,
     others.length ? `<a class="link" href="${esc(hashFor("versus", { a: p.name, b: state.versus[1] && state.versus[1] !== p.name ? state.versus[1] : others[0].name }))}">Head-to-head</a>` : ""].filter(Boolean).join(" · ");
-  return `<h2 id="profile">${esc(p.name)}</h2><p class="sub">${links}</p>
+  // (rounds on another PC: estimates, the round page says why)
+  const theirs = state.data.rounds.filter(r => (r.side_players || [r.side]).includes(p.name));
+  const online = theirs.filter(r => r.online).length;
+  const note = !online ? "" : `<p class="sub"><span class="tag" title="${esc(ONLINE_NOTE)}">online</span> ${online === theirs.length ? "Every round"
+    : `${online} of ${theirs.length} rounds`} here ${online === theirs.length || online === 1 ? "was" : "were"} played on another PC: those scores and stats are estimates from this PC's GSPro log.</p>`;
+  return `<h2 id="profile">${esc(p.name)}</h2><p class="sub">${links}</p>${note}
   <div class="cards">
     <div class="card"><div class="k">Scoring / 9</div><div class="v">${toPar(p.avg_to_par_9)}</div><div class="sub">best ${toPar(p.best_to_par_9)} · ${p.rounds} round${p.rounds === 1 ? "" : "s"} · ${p.holes} holes</div></div>
     <div class="card"><div class="k">Handicap index</div><div class="v">${hcp(p.index)}</div><div class="sub">${p.index === null || p.index === undefined ? `needs 3 rounds of 9+ holes (${(p.index_history || []).length} so far)` : `from ${p.index_history.length} round${p.index_history.length === 1 ? "" : "s"} on record`}${leftForMulligans(p) ? ` · ${leftForMulligans(p)} with a mulligan left out` : ""}${hcpToggle(true)}</div></div>
@@ -1857,11 +1862,14 @@ function sharePicker(r, sides) {
 }
 
 const roundKind = r => r.league ? "league" : r.tournament ? "tournament" : "practice";
+// A round played on another PC (GSPro online) is scored from what this PC's GSPro log saw of it.
+const ONLINE_NOTE = "Played on another PC (GSPro online). Scored from what this PC's GSPro log shows of it: penalties, mulligans and strokes it never saw can leave it a stroke or two off.";
+const onlineTag = r => r.online ? `<span class="tag" title="${esc(ONLINE_NOTE)}">online</span>` : "";
 const KIND_NAMES = { league: "League", tournament: "Tournament", practice: "Practice" };
 
 function roundTags(r) {
   const d = state.data;
-  return (!d.has_league && !d.has_tournament ? "" : `<span class="tag">${roundKind(r)}</span>`) + (r.complete ? "" : '<span class="tag">quit early</span>')
+  return (!d.has_league && !d.has_tournament ? "" : `<span class="tag">${roundKind(r)}</span>`) + onlineTag(r) + (r.complete ? "" : '<span class="tag">quit early</span>')
     + (r.gimme_ft != null && d.gimme_ft != null && r.gimme_ft !== d.gimme_ft ? `<span class="tag" title="This round's gimme circle differs from the usual ${gimme(d.gimme_ft)}">${gimme(r.gimme_ft)} gimmes</span>` : "");
 }
 const freshTag = r => state.seen && r.ended > state.seen ? '<span class="tag new">new</span>' : "";
@@ -1889,7 +1897,28 @@ function renderRounds() {
       <td class="l">${esc(r.format.replace("_", " "))}${roundTags(r)}</td><td>${r.played}${r.played !== r.holes ? `/${r.holes}` : ""}</td>
       <td>${frac(r.fir)}</td><td>${frac(r.gir)}</td><td>${dash(r.putts)}</td>${manage(r)}</tr>`;
   return `<h2>${meTitle("Rounds")}</h2><p class="sub">Tap a round for its page: the scorecard, hole replays and video.${state.me ? " Includes team rounds they played in." : ""}</p>`
-    + sortable("rounds", rows, cols, row, { empty: "No rounds in this view.", cls: "rounds", page: 50 }) + excludedRounds();
+    + (rows.some(r => r.online) ? `<p class="sub">Rounds tagged <span class="tag">online</span> were played on another PC: their scores are estimates. ${onlineSwitch()}</p>` : "")
+    + sortable("rounds", rows, cols, row, { empty: "No rounds in this view.", cls: "rounds", page: 50 }) + excludedRounds()
+    + (rows.some(r => r.online) ? "" : onlineHidden() || onlineShown());
+}
+
+// The local page only: whether rounds played on another PC (GSPro online) count in the stats, here and on
+// the published site. They stay in the season file either way, and the booth still talks about them.
+function onlineSwitch() {
+  const d = state.data;
+  if (!state.local || !d.has_online) return "";
+  return `<button class="link" data-onlineshown="${d.online_shown ? 0 : 1}" title="${d.online_shown
+    ? "Leave online friends' rounds, shots and cards out of every stat, on this PC and the published site"
+    : "Count online friends' rounds in the stats again"}">${d.online_shown ? "Hide online rounds" : "Show online rounds"}</button>`;
+}
+// (shown, with no side card of them in view: an online friend's own cards on a team of this PC's player)
+function onlineShown() {
+  return state.local && state.data.has_online && state.data.online_shown
+    ? `<p class="sub">Some players' rounds here were played on another PC (GSPro online): their scores are estimates. ${onlineSwitch()}</p>` : "";
+}
+function onlineHidden() {
+  return state.local && state.data.has_online && !state.data.online_shown
+    ? `<p class="sub">Rounds played on another PC (GSPro online) are hidden from the stats on this PC and the published site. ${onlineSwitch()}</p>` : "";
 }
 
 // A round can be edited once the booth is done with it: its record closed and a few minutes past its end
@@ -1909,7 +1938,7 @@ function excludedRounds() {
   return `<h2>Excluded from the stats</h2><p class="sub">Only on this PC. These rounds and their shots don't count anywhere and aren't published.</p>
     <table><thead><tr><th>Date</th><th class="l">Course</th><th class="l">Player / side</th><th class="l">Format</th><th>Holes</th><th></th></tr></thead><tbody>
     ${xs.map(x => `<tr><td>${esc(x.date)}</td><td class="l">${esc(x.course)}</td>
-      <td class="l">${x.sides.map(s => `${esc(s.side)}${s.gross != null ? ` <span class="sub">${s.gross}</span>` : ""}`).join(", ")}</td>
+      <td class="l">${x.sides.map(s => `${esc(s.side)}${s.gross != null ? ` <span class="sub">${s.gross}</span>` : ""}${onlineTag(s)}`).join(", ")}</td>
       <td class="l">${esc(x.format.replace("_", " "))}</td><td>${x.played}${x.played !== x.holes ? `/${x.holes}` : ""}</td>
       <td><button class="link" data-exclround="${x.round}" data-ended="${x.round_end}" data-on="0">Count it again</button> · <button class="link" data-delround="${x.round}" data-ended="${x.round_end}">Delete</button></td></tr>`).join("")}
     </tbody></table>`;
@@ -1972,6 +2001,7 @@ function renderRound() {
     + manage;
   return back + `<h2>${esc(r.date)} · <a class="link" href="${esc(hashFor("courses", { course: r.course }))}">${esc(r.course)}</a></h2>${pick}
     <p>${who}${team} · ${esc(r.format.replace("_", " "))}${teeText(x) ? ` · ${esc(teeText(x))}` : ""}${roundTags(r)}${freshTag(r)}</p>
+    ${r.online ? `<p class="sub">${esc(ONLINE_NOTE)}</p>` : ""}
     <div class="cards rcards">
       <div class="card"><div class="k">Score</div><div class="v">${dash(r.gross)} <span class="sub">${toPar(r.to_par)}</span></div><div class="sub">${r.played}${r.played !== r.holes ? ` of ${r.holes}` : ""} holes${r.net_to_par != null ? ` · net ${toPar(r.net_to_par)}` : ""}</div></div>
       <div class="card"><div class="k">Fairways · greens</div><div class="v">${frac(r.fir)} · ${frac(r.gir)}</div><div class="sub">scrambling ${frac(x.scramble)} · sand ${frac(x.sand)}</div></div>
@@ -3029,7 +3059,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   const t = e.target.closest("[data-tab],[data-section],[data-ctx],[data-sort],[data-player],[data-round],[data-course],"
-                             + "[data-share],[data-replay],[data-replayagain],[data-replayonly],[data-sumwho],[data-shotview],[data-exclround],[data-delround],[data-delvod],[data-leagueround],[data-sharecard],[data-sharepick],[data-retryround],[data-period],[data-vod],[data-clip],[data-reel],[data-link],[data-more],[data-onlyme],[data-hcpclean],[data-dispclub],[data-recap]");
+                             + "[data-share],[data-replay],[data-replayagain],[data-replayonly],[data-sumwho],[data-shotview],[data-exclround],[data-delround],[data-onlineshown],[data-delvod],[data-leagueround],[data-sharecard],[data-sharepick],[data-retryround],[data-period],[data-vod],[data-clip],[data-reel],[data-link],[data-more],[data-onlyme],[data-hcpclean],[data-dispclub],[data-recap]");
   if (!t) return;
   if ("dispclub" in t.dataset) {
     state.dispClub = t.dataset.dispclub || null;
@@ -3120,6 +3150,15 @@ document.addEventListener("click", (e) => {
       .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
                          pollExtras(); })
       .catch(e => { t.disabled = false; t.textContent = `Couldn't delete (${e.message})`; });
+    return;
+  }
+  if (t.dataset.onlineshown !== undefined) {
+    t.disabled = true;
+    t.textContent = "Saving…";
+    fetch("api/settings/online", { method: "POST", headers: { "Content-Type": "application/json" },
+                                   body: JSON.stringify({ shown: t.dataset.onlineshown === "1" }) })
+      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); load(); pubWatch(); })
+      .catch(e => { t.disabled = false; t.textContent = `Couldn't save (${e.message})`; });
     return;
   }
   if (t.dataset.exclround || t.dataset.delround) {

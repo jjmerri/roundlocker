@@ -66,6 +66,9 @@ def _stamp(db: sqlite3.Connection) -> str:
         names = []
     if names:
         stamp += ":" + hashlib.sha256(repr([tuple(r) for r in names]).encode()).hexdigest()
+    from .round_record import online_hidden
+    if online_hidden(db):   # (online rounds left out of the views: results with them in aren't reused)
+        stamp += ":online-hidden"
     return stamp
 
 
@@ -92,6 +95,7 @@ class Cache:
         except BaseException:
             self.db.close()
             raise
+        self.stamp = stamp
         self.hits = self.misses = 0
 
     def close(self) -> None:
@@ -102,7 +106,10 @@ class Cache:
         want = {_key(k): (k, s) for k, s in sigs.items()}
         out = {}
         try:
-            rows = self.db.execute("SELECT key, sig, value FROM entries WHERE kind = ?", (kind,)).fetchall()
+            # (only while the file is still this build's: another build, under another stamp, can have
+            # cleared it and put its own results since)
+            rows = self.db.execute("SELECT key, sig, value FROM entries WHERE kind = ?"
+                                   " AND (SELECT value FROM stamp) = ?", (kind, self.stamp)).fetchall()
         except sqlite3.Error as e:
             log.warning("stats cache not read: %s", e)
             return out
@@ -120,6 +127,9 @@ class Cache:
         rows = [(kind, _key(k), sig, zlib.compress(marshal.dumps(v), 1)) for k, (sig, v) in items.items()]
         try:
             with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if self.db.execute("SELECT value FROM stamp").fetchone() != (self.stamp,):
+                    return   # (another build's file now: not mixed with its results)
                 self.db.executemany("INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?)", rows)
                 gone = [(kind, k) for (k,) in self.db.execute("SELECT key FROM entries WHERE kind = ?", (kind,))
                         if k not in keep_keys]

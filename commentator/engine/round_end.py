@@ -105,10 +105,12 @@ class RoundEndMixin:
         self._apply_log_corrections()
         local: set[str] = set()
         online: set[str] = set()
+        online_names: set[str] = set()
         try:   # online players' inferred scores and conceded putts, against who's this PC's player at the end
             self._settle_online_concedes(r)
             local = self._local_gspro(r)
-            online = {self._online_gspro(r, p) or p for p in self._online_players(r)}
+            online_names = self._online_players(r)
+            online = {self._online_gspro(r, p) or p for p in online_names}
         except Exception:
             log.exception("Round %s: settling online players' scores", r.id)
         if not complete:
@@ -176,7 +178,7 @@ class RoundEndMixin:
                                         hole_number=r.hole_number, hole_pars=r.par, is_league=r.is_league,
                                         is_tournament=r.is_tournament, complete=whole[side.key],
                                         first_nine=r.first_nine(st, None if r.gross_side(side) else r.hole_strokes_for(side)), physics=r.physics,
-                                        record=r.uuid)
+                                        record=r.uuid, online=bool(side.gspro) and set(side.gspro) <= online)
                 stored.append(row)
         r.stored_rows = stored
         if complete:
@@ -199,7 +201,7 @@ class RoundEndMixin:
                                                is_tournament=r.is_tournament,
                                                complete=complete and pst.holes_scored >= r.holes,
                                                nine_to_par=nine[0] if nine else None,
-                                               record=r.uuid)
+                                               record=r.uuid, online=name in online_names)
         self.store.round_players(r.uuid, dict(r.roster), r.slot_names)   # its players and seats as they ended
         self.store.end_round(r.uuid, complete=complete)
         self._refresh_own_handicaps()
