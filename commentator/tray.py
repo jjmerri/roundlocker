@@ -1855,7 +1855,7 @@ class Tray:
         self.quit()
 
     def quit(self, *_) -> None:
-        with self._quit_lock:
+        with _taking_turns(self), self._quit_lock:   # (a stream or booth being started: started first, then stopped)
             again = self._stop.is_set()
             self._stop.set()
         if again and self.icon is not None:

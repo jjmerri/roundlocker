@@ -1205,6 +1205,17 @@ async def test_run_no_commentary_on_a_paired_pc_records_only(proxy):
         assert not isinstance(engine, PairedEngine) and not engine.commentary_on and not proxy.requests
     finally:
         engine.store.db.close()
+    cfg.overlay.enabled = True   # (its booth runs for the overlay: the website's settings don't turn it on)
+    booth = await _open_paired_engine(cfg, quiet=True)
+    try:
+        await booth._connect_booth()
+        booth.cfg.commentary.enabled = True
+        booth._settings_changed({"commentary"}, {"commentary.enabled": True}, {"commentary.enabled": False})
+        assert not booth.commentary_on
+        await finish_background(booth)
+    finally:
+        await booth.ai.close()
+        booth.store.db.close()
 
 
 async def test_an_off_on_the_last_hole_waits_for_the_closer(proxy):

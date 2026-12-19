@@ -56,7 +56,9 @@ async def _open_paired_engine(cfg: Config, quiet: bool = False):
     try:
         ai = CloudAI(cloud.startup)
         try:
-            return _build_paired_engine(cfg, ai)
+            engine = _build_paired_engine(cfg, ai)
+            engine.held_off = quiet   # (with the overlay: its booth runs, never on air)
+            return engine
         except BaseException as exc:
             logging.getLogger("commentator").debug("Paired engine build failed (%s)", type(exc).__name__)
             await ai.close()

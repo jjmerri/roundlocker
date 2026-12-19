@@ -59,6 +59,7 @@ class PairedEngine(Engine):
         self._writing_aside = ContextVar("writing_paired_aside", default=False)
         self._load_gen: ContextVar[int | None] = ContextVar("paired_load_gen", default=None)
         self._want_air = cfg.commentary.enabled
+        self.held_off = False   # run --no-commentary: nothing (the website's settings included) turns it on
         self._muted = False   # the tray's "Mute commentary for now" (this PC, till RoundLocker restarts)
         self._booth: str | None = None   # what the cloud last said of commentary (cloud_booth.COMMENTARY_STATES)
         self._booth_taken: str | None = None   # ...and the word this booth has taken up
@@ -319,7 +320,7 @@ class PairedEngine(Engine):
             self._admit(r)
 
     def set_commentary(self, on: bool) -> None:
-        self._want_air = on
+        self._want_air = on = on and not self.held_off
         if not self.ai.ready:
             return
         on = on and not self._muted
