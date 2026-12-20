@@ -1593,6 +1593,10 @@ def test_obs_not_listening_is_off_air_and_obs_not_answering_is_unknown(monkeypat
             raise live_stream.ObsError("no") from fails
         return {"outputActive": True}
     monkeypatch.setattr(live_stream.Obs, "call", call)
+    import importlib.util
+    find_spec = importlib.util.find_spec   # (as if the live-stream extra's installed: Obs.call is faked)
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: object() if name == "websocket" else find_spec(name, *a))
     t = types.SimpleNamespace(cfg=types.SimpleNamespace(live=types.SimpleNamespace(
         enabled=True, obs_host="localhost", obs_port=4455)))
     assert tray.Tray.obs_live(t) is says
