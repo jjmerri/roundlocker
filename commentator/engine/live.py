@@ -129,7 +129,7 @@ class LiveMixin:
             return   # a round started outside the booth's loop (tests)
         if self._live_stop_task and not self._live_stop_task.done():
             self._live_stop_task.cancel()   # back-to-back rounds: stay on air
-        loop.create_task(self._live_call("start"), name="live-start")
+        loop.create_task(self._live_call("start", adopt=True), name="live-start")
 
     def _live_preroll(self) -> None:
         """On the setup screen for a course: on air now, so a tee shot struck the moment the course
@@ -146,7 +146,15 @@ class LiveMixin:
             self._live_stop_task.cancel()
         self._live_last_shot = self._live_setup_at = time.monotonic()
         self._live_prerolled, self._live_preroll_stopped = True, False
-        loop.create_task(self._live_call("start"), name="live-preroll")
+        self._live_preroll_owned, self._live_preroll_session = False, None
+        carried = self._live_booth_on   # the last round's stream, kept on for this setup
+
+        async def start() -> None:
+            changed = await self._live_call("start")
+            if self._live_prerolled:   # (no round started meanwhile)
+                # Already on by hand: the tray's stream, left to the 20-minute rule.
+                self._live_preroll_owned = bool(changed) or carried
+        loop.create_task(start(), name="live-preroll")
 
     def _live_setup_up(self) -> None:
         """The setup screen is up (each poll that reads its Play button): a round may still follow, so a
@@ -170,7 +178,9 @@ class LiveMixin:
             for m in self._live_mirrors():
                 m.mark(label, replace=replace)
 
-    async def _live_call(self, what: str) -> None:
+    async def _live_call(self, what: str, adopt: bool = False) -> bool | None:
+        """Starts or stops OBS's output: whether that changed it (None: the call failed). adopt: a round's
+        start, which makes a stream already on by hand the booth's."""
         if what == "start" and self._round_on():
             self._live_mark()
         obs = self._obs()
@@ -188,11 +198,17 @@ class LiveMixin:
                         log.warning("Live stream: couldn't check OBS's game sound: %s", e)
                 return getattr(obs, what)()
         try:
+            if what == "stop":
+                self._live_booth_on = False   # (its task can be cancelled while the stop goes ahead)
             changed = await asyncio.to_thread(call)
             if changed:
                 log.info("Live stream: OBS output %s", "started" if what == "start" else "stopped")
+            if what == "start" and (changed or adopt):
+                self._live_booth_on = True
+            return changed
         except Exception as e:
             log.warning("Live stream: couldn't %s OBS's output: %s", what, e)
+            return None
 
     def _round_on(self) -> bool:
         return self.round is not None and not self.round.ended and not self._round_end_queued
@@ -219,7 +235,12 @@ class LiveMixin:
             now = time.monotonic()
             # From its last shot, or from when it went on air (by hand, long after the last shot).
             quiet = min(now - self._live_last_shot, m.clock() - m.since)
-            preround = self._live_prerolled and not self._round_on()
+            preround = self._live_prerolled and self._live_preroll_owned and not self._round_on()
+            if preround:
+                if self._live_preroll_session is None:
+                    self._live_preroll_session = session
+                # Stopped and started again by hand since: the tray's stream now.
+                preround = session == self._live_preroll_session
             if preround:
                 away = min(now - self._live_setup_at, quiet)
                 if away < min(idle, PREROLL_IDLE_SECONDS):
