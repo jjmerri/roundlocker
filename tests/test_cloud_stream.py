@@ -6,7 +6,7 @@ import os
 import pytest
 
 from commentator import cloud, cloud_booth
-from commentator.cloud_stream import GIVE_UP_S, OFF_S, SETUP_LEFT_S, SETUP_UP_S, CloudStream
+from commentator.cloud_stream import GIVE_UP_S, OFF_S, SETUP_LEFT_S, CloudStream
 from tests.test_live_stream import _playlist
 
 
@@ -400,16 +400,33 @@ def test_refused_mid_stream_it_ends_on_the_cloud_and_is_asked_again_later_with_o
     assert 2 not in api.uploaded
 
 
-def test_link_requests_say_while_the_setup_screen_is_up(tmp_path):
-    api, now = FakeStreams(), [1000.0]
+def test_link_requests_say_setup_from_the_setup_screen_till_the_first_shot_or_the_stream_ends(tmp_path):
+    api, now = FakeStreams(), [1.8e9]
     s = _sink(tmp_path, api, now)
+    names = []
+
+    def segment():
+        now[0] += 4
+        names.append(f"s{len(names)}.ts")
+        _playlist(tmp_path, 0, names, mtime=now[0])
+        s.step()
+
+    segment()                                    # (on air before the setup screen: not said)
     s.setup_seen()
-    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    segment()
+    now[0] += 600                                # the load, the opener, the walk to the tee: still said
+    segment()
+    s.played(now[0], None)                       # the round's first shot
+    segment()
+    s.setup_seen()                               # the next setup screen, and no round: the booth stops OBS
+    segment()
+    now[0] += 4
+    _playlist(tmp_path, 0, names, ended=True, mtime=now[0])
     s.step()
-    now[0] += SETUP_UP_S + 1                     # left it (the load, the opener) a while ago
-    _playlist(tmp_path, 0, ["s0.ts", "s1.ts"], mtime=now[0])
-    s.step()
-    assert [a.get("setup") for a in _asks(api, "/segments")] == [True, None]
+    assert s.session is None
+    names.clear()
+    segment()                                    # OBS's next stream, no setup screen seen since
+    assert [a.get("setup") for a in _asks(api, "/segments")] == [None, True, True, None, True, None]
 
 
 def _idle(api):

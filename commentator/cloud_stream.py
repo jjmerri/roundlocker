@@ -32,9 +32,11 @@ start or mid-stream, end this stream on the cloud and stop sending without a wor
 cloud is asked again OFF_S later (a fresh stream from then on, if OBS is still on). One with
 `reason: "idle"` (a stream past its first minutes with no shot marks) is asked again at once on the
 next shot played, the setup screen coming up (not one still up since) or OBS's
-next stream, not OFF_S later, and logged once an OBS stream. Link requests carry `setup: true` while
-GSPro's setup screen is up (SETUP_UP_S since the booth last saw it), for which the cloud gives links
-past an idle stream's first minutes (up to 30 from its start). `allowance_used`
+next stream, not OFF_S later, and logged once an OBS stream. Link requests carry `setup: true` from
+GSPro's setup screen till the round's first shot (or OBS's stream ending: the booth's stop of a setup's
+stream with no round), through the course's load, the opener and the walk to the first tee, for which
+the cloud gives links past an idle stream's first minutes (up to 30 from its start; dropped, its
+6-minute rule again). `allowance_used`
 ends it for the rest of OBS's session (the month's streaming is used up) and says so in the tray
 (cloud_booth.stream_issues), cleared once a stream starts again. The network, or any other answer,
 is tried again after a wait that grows to MAX_WAIT_S (said once in the log, then only in its debug
@@ -84,11 +86,7 @@ OFF_S = 600.0                # streaming refused for the account (not in its pla
 END_TRIES_S = 600.0          # how long an unanswered /end is asked again
 MAX_WAIT_S = 60.0            # the longest wait between tries after the network or an unknown answer
 REFUSED = ("not_in_plan", "league_suspended")
-# GSPro's setup screen counts as up this long after the booth last saw it: link requests say so
-# (`setup: true`, for which the cloud streams on past an idle stream's first minutes), through the
-# course's load and the opener to the first tee shot. Away from it longer than SETUP_LEFT_S, it's
-# been left (seeing it again wakes a stream refused as idle).
-SETUP_UP_S = 120.0
+# Unseen longer than this, GSPro's setup screen has been left: seeing it again wakes a stream refused as idle.
 SETUP_LEFT_S = 10.0
 MAX_MARKS_PER_CALL = 16      # the API's
 MARK_KEEP_S = 120.0          # a mark not sent this long after its moment is dropped (no stream took it)
@@ -163,6 +161,7 @@ class CloudStream:
         self._idle_wakes = 0               # _wakes as the request refused as idle began
         self._idle_said = False
         self.setup_at = float("-inf")      # when the booth last saw GSPro's setup screen (this clock)
+        self.setup = False                 # link requests say `setup: true`: from the setup screen till a shot or OBS's stream ends
         # Streams to end: {id, first, stored, lost}, their confirmations said, then /end, till answered.
         self.ending: list[dict] = []
         self.wait_until = 0.0              # the network or an unknown answer: nothing asked before this
@@ -188,6 +187,7 @@ class CloudStream:
             self._marks += [(kind, at) for kind, at in (("shot", hit), ("rest", rest)) if at is not None]
             del self._marks[:-4 * MAX_MARKS_PER_CALL]
             self._wakes += 1   # (a stream refused as idle: asked again)
+            self.setup = False   # (the round's first shot: the cloud's own rule from here)
 
     def setup_seen(self) -> None:
         """GSPro's setup screen is up (the booth's setup watch, each read of its Play button). Called
@@ -196,10 +196,7 @@ class CloudStream:
             now = self.clock()
             if now - self.setup_at > SETUP_LEFT_S:   # (come up, not still up: refused on it, it's left first)
                 self._wakes += 1
-            self.setup_at = now
-
-    def _setup_up(self) -> bool:
-        return self.clock() - self.setup_at < SETUP_UP_S
+            self.setup_at, self.setup = now, True
 
     def league(self, deadline: str | None) -> None:
         pass
@@ -353,7 +350,7 @@ class CloudStream:
             items.append(item)
         if items:
             try:
-                ask = {"segments": items, **({"setup": True} if self._setup_up() else {})}
+                ask = {"segments": items, **({"setup": True} if self.setup else {})}
                 r = self._post(f"/api/streams/{self.stream_id}/segments", ask)
             except (NotPaired, PairingChanged, TooOld):
                 raise
@@ -660,6 +657,8 @@ class CloudStream:
         self.session, self.stream_id, self.seq, self.seen_mtime = None, None, -1, 0.0
         self.queued, self.stored, self.lost, self.stamps, self.halted = {}, {}, set(), {}, None
         self.over, self._idle_said = 0.0, False
+        with self._marks_lock:
+            self.setup = False   # (the booth's stop of a setup's stream with no round; the next setup screen says so again)
         self._status(False)
         if clean and all(p.session is None for p in self.peers):
             # Only what this stream read (and unchanged since): never anything else in the folder.

@@ -622,8 +622,8 @@ the Live tab of each of the account's leagues. An account without streaming (or 
 suspended) isn't sent to, and is asked again 10 minutes later, a fresh stream from then if OBS is
 still on. A stream the cloud stops taking for having no shots on it (past its first minutes) is
 asked again at once on the next shot, the setup screen coming up, or OBS's next stream; while GSPro's
-setup screen is up (and for 2 minutes after, through the course's load) the booth tells the cloud so,
-and it streams on. One whose month of streaming is used up stops sending for the rest of OBS's session and
+setup screen's up, and on till the round's first shot (the course's load, the opener and the walk
+to the tee), the booth tells the cloud so, and it streams on (up to 30 minutes from the stream's start). One whose month of streaming is used up stops sending for the rest of OBS's session and
 says so in the tray (the warning goes once a stream starts again). The booth starts and stops OBS's
 output with rounds as below; the tray's own start/stop and OBS setup items aren't offered paired.
 Quitting from the tray stops OBS's output, and the cloud ends a stream it stops hearing from. The tray
