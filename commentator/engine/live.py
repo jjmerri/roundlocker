@@ -214,7 +214,7 @@ class LiveMixin:
                 self._live_booth_after = asked_at if changed else None
                 self._live_track_booth()
                 if self._live_booth_session is None and pc is not None:
-                    asyncio.get_running_loop().create_task(self._live_bind_booth(asked_at), name="live-bind")
+                    asyncio.get_running_loop().create_task(self._live_bind_booth(self._live_booth_after), name="live-bind")
             return changed
         except Exception as e:
             log.warning("Live stream: couldn't %s OBS's output: %s", what, e)
