@@ -1672,9 +1672,11 @@ def test_the_first_starts_choice_is_asked_for_an_empty_home_given_with_home_what
     _run(monkeypatch, "tray", "--home", str(tmp_path / "scratch"))
     assert asked == [(tmp_path / "scratch").resolve() / "config.yaml"]
     assert not (tmp_path / "scratch").exists() and sorted(p.name for p in default.iterdir()) == ["config.yaml"]
+    told = []
+    monkeypatch.setattr(tray, "fatal", told.append)   # (on Windows: a message box no one would close)
     with pytest.raises(SystemExit, match="RoundLocker Cloud profile"):   # (nor is the pairing's folder a home)
         _run(monkeypatch, "tray", "--home", str(cloud.root() / "scratch"))
-    assert len(asked) == 1
+    assert len(asked) == 1 and len(told) == 1 and "RoundLocker Cloud profile" in told[0]
 
 
 @pytest.mark.parametrize("pick", [None, "self", "cloud", "self, paired meanwhile from a command window"])
