@@ -29,7 +29,12 @@ up: the cloud checks it at /stored, and one it keeps saying isn't there is given
 
 The cloud's refusals: `not_in_plan` (the account has no streaming) and `league_suspended`, at the
 start or mid-stream, end this stream on the cloud and stop sending without a word in the tray; the
-cloud is asked again OFF_S later (a fresh stream from then on, if OBS is still on). `allowance_used`
+cloud is asked again OFF_S later (a fresh stream from then on, if OBS is still on). One with
+`reason: "idle"` (a stream past its first minutes with no shot marks) is asked again at once on the
+next shot played, the setup screen coming up (left and back, if it was up at the refusal) or OBS's
+next stream, not OFF_S later, and logged once an OBS stream. Link requests carry `setup: true` while
+GSPro's setup screen is up (SETUP_UP_S since the booth last saw it), for which the cloud gives links
+past an idle stream's first minutes (up to 30 from its start). `allowance_used`
 ends it for the rest of OBS's session (the month's streaming is used up) and says so in the tray
 (cloud_booth.stream_issues), cleared once a stream starts again. The network, or any other answer,
 is tried again after a wait that grows to MAX_WAIT_S (said once in the log, then only in its debug
@@ -79,6 +84,12 @@ OFF_S = 600.0                # streaming refused for the account (not in its pla
 END_TRIES_S = 600.0          # how long an unanswered /end is asked again
 MAX_WAIT_S = 60.0            # the longest wait between tries after the network or an unknown answer
 REFUSED = ("not_in_plan", "league_suspended")
+# GSPro's setup screen counts as up this long after the booth last saw it: link requests say so
+# (`setup: true`, for which the cloud streams on past an idle stream's first minutes), through the
+# course's load and the opener to the first tee shot. Away from it longer than SETUP_LEFT_S, it's
+# been left (seeing it again wakes a stream refused as idle).
+SETUP_UP_S = 120.0
+SETUP_LEFT_S = 10.0
 MAX_MARKS_PER_CALL = 16      # the API's
 MARK_KEEP_S = 120.0          # a mark not sent this long after its moment is dropped (no stream took it)
 # The API takes recording times and marks between 2000 and 2100: a PC clock outside that sends none.
@@ -141,8 +152,15 @@ class CloudStream:
         self.stored: dict[int, float] = {}  # put to their links, the cloud not told yet: seq -> when first put
         self.high = -1                     # the highest seq seen so far
         self.over = 0.0                    # OBS's playlist ended (when): what's left goes, then it ends
-        self.halted: str | None = None     # this stream isn't sent: "refused" (asked again at off_until) or "allowance"
+        # This stream isn't sent: "refused" (asked again at off_until), "idle" (asked again once woken) or "allowance".
+        self.halted: str | None = None
         self.off_until = 0.0               # streaming refused: no stream asked for before this
+        # Refused as idle (halted "idle"): asked again once woken, by a shot, the setup screen or a new
+        # OBS stream; the refusal said once an OBS stream.
+        self._woken = False
+        self._idle_said = False
+        self._idle_in_setup = False        # refused while the setup screen was up: woken only once it's left and back
+        self.setup_at = float("-inf")      # when the booth last saw GSPro's setup screen (this clock)
         # Streams to end: {id, first, stored, lost}, their confirmations said, then /end, till answered.
         self.ending: list[dict] = []
         self.wait_until = 0.0              # the network or an unknown answer: nothing asked before this
@@ -167,6 +185,18 @@ class CloudStream:
         with self._marks_lock:
             self._marks += [(kind, at) for kind, at in (("shot", hit), ("rest", rest)) if at is not None]
             del self._marks[:-4 * MAX_MARKS_PER_CALL]
+        self._woken = True   # (a stream refused as idle: asked again)
+
+    def setup_seen(self) -> None:
+        """GSPro's setup screen is up (the booth's setup watch, each read of its Play button). Called
+        from any thread."""
+        now = self.clock()
+        if not self._idle_in_setup or now - self.setup_at > SETUP_LEFT_S:
+            self._woken = True
+        self.setup_at = now
+
+    def _setup_up(self) -> bool:
+        return self.clock() - self.setup_at < SETUP_UP_S
 
     def league(self, deadline: str | None) -> None:
         pass
@@ -245,6 +275,16 @@ class CloudStream:
             self._end_streams()
 
     def _refused(self, got: dict, err: str | None) -> None:
+        if got.get("reason") == "idle":
+            # No shots on the stream for a while: asked again on the next shot, setup screen or OBS
+            # stream, not after OFF_S (a round started meanwhile would lose up to that).
+            if not self._idle_said:
+                log.info("Live stream: RoundLocker Cloud stopped taking this stream with no shots on it (%s); "
+                         "asked again on the next shot or setup screen", got.get("message") or err)
+                self._idle_said = True
+            self._woken, self._idle_in_setup = False, self.clock() - self.setup_at <= SETUP_LEFT_S
+            self._stop_stream("idle")
+            return
         if self.off_until <= 0:
             log.info("Live stream: RoundLocker Cloud isn't taking this PC's stream (%s); asked again later",
                      got.get("message") or err)
@@ -306,7 +346,8 @@ class CloudStream:
             items.append(item)
         if items:
             try:
-                r = self._post(f"/api/streams/{self.stream_id}/segments", {"segments": items})
+                ask = {"segments": items, **({"setup": True} if self._setup_up() else {})}
+                r = self._post(f"/api/streams/{self.stream_id}/segments", ask)
             except (NotPaired, PairingChanged, TooOld):
                 raise
             except CloudError as e:
@@ -530,14 +571,16 @@ class CloudStream:
         if self.session and (mtime is None or now - mtime > self.stale):
             self._end()   # OBS stopped without saying so (or crashed)
             return
-        retry = self.halted == "refused" and self.session is not None and now >= self.off_until
+        retry = self.session is not None and (self.halted == "refused" and now >= self.off_until
+                                              or self.halted == "idle" and self._woken)
         if mtime is None or (mtime == self.seen_mtime and not self.queued and not self.stored and not self.lost
                              and not retry):
             return
         if self.session is None and now - mtime > self.stale:
             return   # left over from an earlier stream
         if retry:
-            # Refused a while ago and OBS still on: asked again, a fresh stream from here on.
+            # Refused a while ago (or as idle, and woken since) and OBS still on: asked again, a fresh
+            # stream from here on.
             from .live_stream import _session_name
 
             self.session, self.halted = _session_name(now), None
@@ -608,7 +651,7 @@ class CloudStream:
         seen = self.stamps
         self.session, self.stream_id, self.seq, self.seen_mtime = None, None, -1, 0.0
         self.queued, self.stored, self.lost, self.stamps, self.halted = {}, {}, set(), {}, None
-        self.over = 0.0
+        self.over, self._idle_said = 0.0, False
         self._status(False)
         if clean and all(p.session is None for p in self.peers):
             # Only what this stream read (and unchanged since): never anything else in the folder.

@@ -168,6 +168,8 @@ class LiveMixin:
         """The setup screen is up (each poll that reads its Play button): a round may still follow, so a
         setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again."""
         self._live_setup_at = time.monotonic()
+        if self.live_cloud is not None:
+            self.live_cloud.setup_seen()   # (its link requests say so; a stream it refused as idle asked again)
         self._live_track_booth()   # (sooner than the idle watch: a stream the tray replaces moments on isn't the booth's)
         if self._live_preroll_stopped and not self._round_on() and time.monotonic() >= self._live_restart_at:
             log.info("Live stream: back on the setup screen, on air again")

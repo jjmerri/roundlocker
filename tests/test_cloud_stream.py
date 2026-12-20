@@ -6,7 +6,7 @@ import os
 import pytest
 
 from commentator import cloud, cloud_booth
-from commentator.cloud_stream import GIVE_UP_S, OFF_S, CloudStream
+from commentator.cloud_stream import GIVE_UP_S, OFF_S, SETUP_LEFT_S, SETUP_UP_S, CloudStream
 from tests.test_live_stream import _playlist
 
 
@@ -398,6 +398,82 @@ def test_refused_mid_stream_it_ends_on_the_cloud_and_is_asked_again_later_with_o
     s.step()                     # asked again: a fresh stream, from the newest segment on
     assert s.session != first and s.stream_id == "st-1" and api.uploaded.keys() >= {5}
     assert 2 not in api.uploaded
+
+
+def test_link_requests_say_while_the_setup_screen_is_up(tmp_path):
+    api, now = FakeStreams(), [1000.0]
+    s = _sink(tmp_path, api, now)
+    s.setup_seen()
+    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    s.step()
+    now[0] += SETUP_UP_S + 1                     # left it (the load, the opener) a while ago
+    _playlist(tmp_path, 0, ["s0.ts", "s1.ts"], mtime=now[0])
+    s.step()
+    assert [a.get("setup") for a in _asks(api, "/segments")] == [True, None]
+
+
+def _idle(api):
+    api.refuse["/segments"] = [(403, {"error": "not_in_plan", "message": "no shots", "action": "retry",
+                                      "reason": "idle"})]
+
+
+def test_refused_as_idle_it_is_asked_again_on_the_next_shot_or_setup_screen_not_ten_minutes_on(tmp_path, caplog):
+    caplog.set_level("INFO", logger="commentator.cloud_stream")
+    api, now = FakeStreams(), [1.8e9]
+    s = _sink(tmp_path, api, now)
+    names = ["p0.ts"]
+
+    def obs_on():
+        now[0] += 4
+        names.append(f"p{len(names)}.ts")
+        _playlist(tmp_path, 0, names, mtime=now[0])
+        s.step()
+
+    _playlist(tmp_path, 0, names, mtime=now[0])
+    s.step()
+    _idle(api)
+    obs_on()
+    assert s.halted == "idle" and api.ended == ["st-0"] and not s.queued
+    for _ in range(3):
+        obs_on()                                 # OBS goes on: nothing asked for meanwhile
+    now[0] += OFF_S
+    obs_on()                                     # nor once OFF_S is up
+    assert len(_asks(api, "/segments")) == 2 and s.stream_id is None
+
+    s.played(now[0], None)                       # a shot: a fresh stream at once, its mark on it
+    obs_on()
+    assert s.stream_id == "st-1" and s.halted is None and len(names) - 1 in api.uploaded
+    assert len(api.marks) == 1
+    _idle(api)
+    obs_on()                                     # idle again: said once a stream, not every time
+    assert s.halted == "idle"
+    s.setup_seen()                               # the setup screen comes up: asked again
+    obs_on()
+    assert s.stream_id == "st-2"
+    assert sum("no shots on it" in r.message for r in caplog.records) == 1
+
+    _idle(api)                                   # refused with the setup screen up (past its 30 minutes)
+    s.setup_seen()
+    obs_on()
+    assert s.halted == "idle"
+    for _ in range(3):
+        s.setup_seen()                           # still on it: not asked again
+        obs_on()
+    assert s.halted == "idle"
+    now[0] += SETUP_LEFT_S + 1                   # left it, and back
+    s.setup_seen()
+    obs_on()
+    assert s.stream_id == "st-3"
+
+    _idle(api)
+    obs_on()
+    assert s.halted == "idle"
+    now[0] += 4                                  # OBS's next stream (its numbering again): sent from its start
+    (tmp_path / "p0.ts").write_bytes(b"again")
+    os.utime(tmp_path / "p0.ts", (now[0], now[0]))
+    _playlist(tmp_path, 0, ["p0.ts"], mtime=now[0])
+    s.step()
+    assert s.halted is None and s.stream_id == "st-4"
 
 
 def test_a_resumed_start_on_a_stream_the_cloud_ended_starts_a_fresh_one(tmp_path):
