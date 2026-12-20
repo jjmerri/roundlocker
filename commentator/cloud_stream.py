@@ -162,6 +162,7 @@ class CloudStream:
         self._idle_said = False
         self.setup_at = float("-inf")      # when the booth last saw GSPro's setup screen (this clock)
         self.setup = False                 # link requests say `setup: true`: from the setup screen till a shot or OBS's stream ends
+        self._setup_shot = False           # ...and on while that shot's mark isn't sent (the cloud hasn't seen it)
         # Streams to end: {id, first, stored, lost}, their confirmations said, then /end, till answered.
         self.ending: list[dict] = []
         self.wait_until = 0.0              # the network or an unknown answer: nothing asked before this
@@ -187,7 +188,9 @@ class CloudStream:
             self._marks += [(kind, at) for kind, at in (("shot", hit), ("rest", rest)) if at is not None]
             del self._marks[:-4 * MAX_MARKS_PER_CALL]
             self._wakes += 1   # (a stream refused as idle: asked again)
-            self.setup = False   # (the round's first shot: the cloud's own rule from here)
+            if self.setup and hit is not None:
+                self._setup_shot = True
+            self.setup = False   # (the round's first shot: the cloud's own rule from here, once it has its mark)
 
     def setup_seen(self) -> None:
         """GSPro's setup screen is up (the booth's setup watch, each read of its Play button). Called
@@ -350,7 +353,11 @@ class CloudStream:
             items.append(item)
         if items:
             try:
-                ask = {"segments": items, **({"setup": True} if self.setup else {})}
+                with self._marks_lock:
+                    if self._setup_shot and not any(kind == "shot" for kind, _ in self._marks):
+                        self._setup_shot = False
+                    setup = self.setup or self._setup_shot
+                ask = {"segments": items, **({"setup": True} if setup else {})}
                 r = self._post(f"/api/streams/{self.stream_id}/segments", ask)
             except (NotPaired, PairingChanged, TooOld):
                 raise
@@ -639,6 +646,7 @@ class CloudStream:
         cloud is told; OBS's folder is emptied once every copy reading it is done."""
         if self.session is None:
             return
+        ended = self.over or self.clock()   # (OBS's end, not after the cloud's been told)
         if not self.halted and self.stream_id is not None:
             for _ in range(4):   # (a few passes: each sends up to MAX_PER_ASK)
                 # (or the cloud ended it meanwhile, or it's waiting: what's left is given up)
@@ -658,8 +666,9 @@ class CloudStream:
         self.queued, self.stored, self.lost, self.stamps, self.halted = {}, {}, set(), {}, None
         self.over, self._idle_said = 0.0, False
         with self._marks_lock:
-            if self.clock() - self.setup_at > SETUP_LEFT_S:   # (seen since: the next stream's, kept)
+            if ended - self.setup_at > SETUP_LEFT_S:   # (seen as it ended, or since: the next stream's, kept)
                 self.setup = False   # (the booth's stop of a setup's stream with no round)
+            self._setup_shot = False
         self._status(False)
         if clean and all(p.session is None for p in self.peers):
             # Only what this stream read (and unchanged since): never anything else in the folder.
