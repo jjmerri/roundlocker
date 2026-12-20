@@ -374,7 +374,7 @@ async def test_a_setup_screens_stream_stops_five_minutes_after_the_setup_is_left
     await _until(lambda: calls[-1] == "stop")
 
     calls.clear()                                                    # a stream started by hand, then the
-    eng._live_booth_on, round_on[0] = False, False                   # setup screen comes up and is left
+    round_on[0] = False                                              # setup screen comes up and is left
     monkeypatch.setattr(FakeObs, "start", lambda self: calls.append("start") or False)
     eng.live_mirror.session, eng.live_mirror.since = "s3", clock[0]
     eng._live_preroll()
@@ -383,6 +383,19 @@ async def test_a_setup_screens_stream_stops_five_minutes_after_the_setup_is_left
     await asyncio.sleep(0.05)
     assert calls == ["start"]                                        # the 20-minute rule's, not the setup's
     clock[0] += 10 * 60
+    await _until(lambda: calls == ["start", "stop"])
+
+    calls.clear()                                                    # the setup's own stream, which the
+    monkeypatch.setattr(FakeObs, "start", lambda self: calls.append("start") or True)   # tray then replaces
+    eng._live_preroll()
+    await _until(lambda: calls == ["start"])
+    eng.live_mirror.session, eng.live_mirror.since = "s4", clock[0]
+    await _until(lambda: eng._live_booth_session == "s4")
+    eng.live_mirror.session, eng.live_mirror.since = "s5", clock[0] + 60
+    clock[0] += 10 * 60
+    await asyncio.sleep(0.05)
+    assert calls == ["start"]
+    clock[0] += 11 * 60
     await _until(lambda: calls == ["start", "stop"])
     watch.cancel()
 

@@ -146,7 +146,7 @@ class LiveMixin:
             self._live_stop_task.cancel()
         self._live_last_shot = self._live_setup_at = time.monotonic()
         self._live_prerolled, self._live_preroll_stopped = True, False
-        self._live_preroll_owned, self._live_preroll_session = False, None
+        self._live_preroll_owned = False
         carried = self._live_booth_on   # the last round's stream, kept on for this setup
 
         async def start() -> None:
@@ -184,6 +184,8 @@ class LiveMixin:
         if what == "start" and self._round_on():
             self._live_mark()
         obs = self._obs()
+        pc = self.live_local or self.live_mirror
+        asked_at = pc.clock() if pc is not None else None
 
         def call() -> bool:
             # One at a time, in order: a stop already under way when the next round starts (its task
@@ -204,7 +206,8 @@ class LiveMixin:
             if changed:
                 log.info("Live stream: OBS output %s", "started" if what == "start" else "stopped")
             if what == "start" and (changed or adopt):
-                self._live_booth_on = True
+                self._live_booth_on, self._live_booth_session = True, None
+                self._live_booth_after = asked_at if changed else None
             return changed
         except Exception as e:
             log.warning("Live stream: couldn't %s OBS's output: %s", what, e)
@@ -230,17 +233,14 @@ class LiveMixin:
             idle = self.cfg.live.idle_minutes * 60
             m = self.live_local or self.live_mirror or self.live_cloud   # the PC's copy: the bucket's can lag (or be stuck)
             session = m.session if m is not None else None
+            self._live_track_booth()
             if not idle or session is None or session == self._live_idle_session:
                 continue
             now = time.monotonic()
             # From its last shot, or from when it went on air (by hand, long after the last shot).
             quiet = min(now - self._live_last_shot, m.clock() - m.since)
-            preround = self._live_prerolled and self._live_preroll_owned and not self._round_on()
-            if preround:
-                if self._live_preroll_session is None:
-                    self._live_preroll_session = session
-                # Stopped and started again by hand since: the tray's stream now.
-                preround = session == self._live_preroll_session
+            preround = self._live_prerolled and self._live_preroll_owned and self._live_booth_on \
+                and not self._round_on()
             if preround:
                 away = min(now - self._live_setup_at, quiet)
                 if away < min(idle, PREROLL_IDLE_SECONDS):
@@ -255,6 +255,18 @@ class LiveMixin:
             self._live_idle_session = session
             self._live_resume_on_shot = self.cfg.live.with_rounds and self._round_on()
             await self._live_call("stop")
+
+    def _live_track_booth(self) -> None:
+        """The booth's output still on air, by the PC-side mirror: once its session's seen, a different
+        one (or none) means OBS's output stopped or was replaced by the tray's."""
+        pc = self.live_local or self.live_mirror
+        if pc is None or not self._live_booth_on:
+            return
+        if self._live_booth_session is None:
+            if pc.session is not None and (self._live_booth_after is None or pc.since >= self._live_booth_after):
+                self._live_booth_session = pc.session
+        elif pc.session != self._live_booth_session:
+            self._live_booth_on, self._live_booth_session = False, None
 
     def _schedule_live_stop(self) -> None:
         """Off air once the sign-off has aired, and a little after."""

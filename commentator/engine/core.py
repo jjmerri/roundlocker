@@ -391,7 +391,11 @@ class Engine(HudWatchMixin,
         self._live_preroll_stopped = False  # the idle stop took a setup's stream off, no round having started
         self._live_booth_on = False   # OBS's output is on because the booth put it on (or a round took it over)
         self._live_preroll_owned = False   # the setup's stream is the booth's (not one started by hand): the 5-minute stop's
-        self._live_preroll_session: str | None = None   # that stream's mirror session, once the idle watch sees it
+        # The PC-side mirror's session of the booth's output (its sessions follow OBS's output, not the
+        # cloud's retries), once seen begun since the booth started it (_live_booth_after, its clock):
+        # another one there is the tray's.
+        self._live_booth_session: str | None = None
+        self._live_booth_after: float | None = None
         self._live_idle_session: str | None = None   # the mirror session the idle watch stopped
         self._live_resume_on_shot = False   # stopped for being idle mid-round: the next shot restarts it
         # Every 6-word phrase aired in the last year, so a line can't come back weeks later (not every
