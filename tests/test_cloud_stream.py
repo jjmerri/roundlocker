@@ -416,9 +416,11 @@ def test_link_requests_say_setup_from_the_setup_screen_till_the_first_shot_or_th
     segment()
     now[0] += 600                                # the load, the opener, the walk to the tee: still said
     segment()
+    s.played(None, now[0])                       # (a late rest of the last round's last putt: still said)
+    segment()
     s.played(now[0], None)                       # the round's first shot: said till its mark's sent
     segment()
-    assert len(api.marks) == 1
+    assert [m["kind"] for m in api.marks] == ["rest", "shot"]
     segment()
     s.setup_seen()                               # the next setup screen, and no round: the booth stops OBS
     segment()
@@ -428,7 +430,7 @@ def test_link_requests_say_setup_from_the_setup_screen_till_the_first_shot_or_th
     assert s.session is None
     names.clear()
     segment()                                    # OBS's next stream, no setup screen seen since
-    assert [a.get("setup") for a in _asks(api, "/segments")] == [None, True, True, True, None, True, None]
+    assert [a.get("setup") for a in _asks(api, "/segments")] == [None, True, True, True, True, None, True, None]
 
 
 def test_a_setup_screen_seen_as_the_last_stream_ends_is_kept_for_the_next(tmp_path):

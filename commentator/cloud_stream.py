@@ -187,9 +187,10 @@ class CloudStream:
         with self._marks_lock:
             self._marks += [(kind, at) for kind, at in (("shot", hit), ("rest", rest)) if at is not None]
             del self._marks[:-4 * MAX_MARKS_PER_CALL]
+            if hit is None:
+                return   # (a rest only, or a replay's shot: no shot on the stream for the cloud)
             self._wakes += 1   # (a stream refused as idle: asked again)
-            if self.setup and hit is not None:
-                self._setup_shot = True
+            self._setup_shot = self._setup_shot or self.setup
             self.setup = False   # (the round's first shot: the cloud's own rule from here, once it has its mark)
 
     def setup_seen(self) -> None:
