@@ -261,14 +261,14 @@ class LiveMixin:
                 continue
             else:
                 log.info("Live stream: no shots for %.0f minutes, stopping it", quiet / 60)
-            before = self._live_idle_session, self._live_resume_on_shot
+            before = self._live_idle_session
             self._live_idle_session = session
             self._live_resume_on_shot = self.cfg.live.with_rounds and self._round_on()
             gen = self._live_gen
             if await self._live_call("stop") is None and gen == self._live_gen:
                 # OBS didn't answer: maybe still on air, so the next pass tries again. (Still counted as
-                # stopped for the setup screen: should it have stopped, the setup's coming back restarts it.)
-                self._live_idle_session, self._live_resume_on_shot = before
+                # stopped for a shot and the setup screen: should it have stopped, they restart it.)
+                self._live_idle_session = before
                 if preround:
                     self._live_prerolled = True
 
