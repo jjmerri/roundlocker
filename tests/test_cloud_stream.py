@@ -500,6 +500,23 @@ def test_a_shot_played_while_the_refused_request_was_out_still_wakes_it(tmp_path
     assert s.halted is None and s.stream_id == "st-1" and 2 in api.uploaded
 
 
+def test_a_shot_whose_mark_was_not_sent_when_refused_as_idle_wakes_it(tmp_path):
+    api, now = FakeStreams(), [1.8e9]
+    s = _sink(tmp_path, api, now)
+    _playlist(tmp_path, 0, ["p0.ts"], mtime=now[0])
+    s.step()
+    _idle(api)
+    s.played(now[0], None)                       # (its mark goes after the links: refused first)
+    now[0] += 4
+    _playlist(tmp_path, 0, ["p0.ts", "p1.ts"], mtime=now[0])
+    s.step()
+    assert s.halted == "idle" and not api.marks
+    now[0] += 4
+    _playlist(tmp_path, 0, ["p0.ts", "p1.ts", "p2.ts"], mtime=now[0])
+    s.step()
+    assert s.halted is None and s.stream_id == "st-1" and len(api.marks) == 1
+
+
 def test_a_resumed_start_on_a_stream_the_cloud_ended_starts_a_fresh_one(tmp_path):
     api, now = FakeStreams(), [1000.0]
     s = _sink(tmp_path, api, now)

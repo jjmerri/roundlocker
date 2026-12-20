@@ -285,7 +285,11 @@ class CloudStream:
                 log.info("Live stream: RoundLocker Cloud stopped taking this stream with no shots on it (%s); "
                          "asked again on the next shot or setup screen", got.get("message") or err)
                 self._idle_said = True
-            self._idle_wakes = self._ask_wakes   # (a shot or setup screen while it was asked still wakes it)
+            # A shot or setup screen while it was asked still wakes it, as does a shot whose mark wasn't
+            # sent yet (the cloud hadn't seen it).
+            with self._marks_lock:
+                unsent = any(kind == "shot" for kind, _ in self._marks)
+            self._idle_wakes = self._ask_wakes - (1 if unsent else 0)
             self._stop_stream("idle")
             return
         if self.off_until <= 0:
