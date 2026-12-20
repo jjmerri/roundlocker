@@ -33,7 +33,7 @@ cloud is asked again OFF_S later (a fresh stream from then on, if OBS is still o
 `reason: "idle"` (a stream past its first minutes with no shot marks) is asked again at once on the
 next shot played, the setup screen coming up (not one still up since) or OBS's
 next stream, not OFF_S later, and logged once an OBS stream. Link requests carry `setup: true` from
-GSPro's setup screen till the round's first shot (or OBS's stream ending: the booth's stop of a setup's
+GSPro's setup screen till the round's first shot has its mark sent (or OBS's stream ending: the booth's stop of a setup's
 stream with no round), through the course's load, the opener and the walk to the first tee, for which
 the cloud gives links past an idle stream's first minutes (up to 30 from its start; dropped, its
 6-minute rule again). `allowance_used`
