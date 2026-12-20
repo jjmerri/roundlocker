@@ -146,16 +146,22 @@ class LiveMixin:
         if self._live_stop_task and not self._live_stop_task.done():
             self._live_stop_task.cancel()
         self._live_last_shot = self._live_setup_at = time.monotonic()
+        restart = self._live_preroll_stopped
         self._live_prerolled, self._live_preroll_stopped = True, False
         self._live_preroll_owned = False
         self._live_gen += 1
+        gen = self._live_gen
         carried = self._live_booth_on   # the last round's stream, kept on for this setup
 
         async def start() -> None:
             changed = await self._live_call("start")
-            if self._live_prerolled:   # (no round started meanwhile)
-                # Already on by hand: the tray's stream, left to the 20-minute rule.
-                self._live_preroll_owned = bool(changed) or carried
+            if gen != self._live_gen:
+                return   # a round started (or another setup) meanwhile
+            # Already on by hand: the tray's stream, left to the 20-minute rule.
+            self._live_preroll_owned = bool(changed) or carried
+            if changed is None and restart:
+                # OBS didn't answer: the setup screen still up a little later tries again.
+                self._live_preroll_stopped, self._live_restart_at = True, time.monotonic() + 30
         loop.create_task(start(), name="live-preroll")
 
     def _live_setup_up(self) -> None:
@@ -163,7 +169,7 @@ class LiveMixin:
         setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again."""
         self._live_setup_at = time.monotonic()
         self._live_track_booth()   # (sooner than the idle watch: a stream the tray replaces moments on isn't the booth's)
-        if self._live_preroll_stopped and not self._round_on():
+        if self._live_preroll_stopped and not self._round_on() and time.monotonic() >= self._live_restart_at:
             log.info("Live stream: back on the setup screen, on air again")
             self._live_preroll()
 

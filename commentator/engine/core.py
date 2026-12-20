@@ -389,6 +389,7 @@ class Engine(HudWatchMixin,
         self._live_prerolled = False        # on air for the next round's setup: the last one's sign-off doesn't stop it
         self._live_setup_at = float("-inf")   # when GSPro's setup screen (its Play button) was last seen
         self._live_preroll_stopped = False  # the idle stop took a setup's stream off, no round having started
+        self._live_restart_at = float("-inf")   # not before then: a setup's restart OBS didn't answer
         self._live_booth_on = False   # OBS's output is on because the booth put it on (or a round took it over)
         self._live_preroll_owned = False   # the setup's stream is the booth's (not one started by hand): the 5-minute stop's
         # The PC-side mirror's session of the booth's output (its sessions follow OBS's output, not the
