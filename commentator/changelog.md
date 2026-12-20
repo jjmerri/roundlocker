@@ -4,6 +4,17 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.205
+
+### Stats page
+- Playing GSPro online with friends? Their rounds now show too, tagged "online": your PC only sees part of their round, so their scores and stats are close estimates, not exact. Your own rounds and stats aren't affected.
+- Rather keep online friends out of your stats? Use "Hide online rounds" on the Rounds tab (on this PC's page): they're left out here and on your published site, and kept in your season so you can show them again.
+
+### Booth
+- Online play: the booth now calls your online friends' shots too, and keeps their scorecard much closer to GSPro's (gimmes, holes they finish, and skins scoring).
+- A commentary line that has fallen too far behind the play is skipped instead of played late.
+- Windows notifications from the app now say RoundLocker, with its icon, instead of Python.
+
 ## 0.1.204
 
 ### Stats page
