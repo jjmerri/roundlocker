@@ -2745,6 +2745,16 @@ async def test_the_ball_at_rest_is_gspros_round_files_with_no_screen_follow(tmp_
     assert timing["file"] - impact < 0.7
 
 
+_last_tick = [0.0]
+
+
+def _tick() -> float:
+    """time.monotonic(), never the same twice: the engine tells swings apart by their impact times, and
+    Windows' clock can give two taken a moment apart the same one (it moves in ~16 ms steps)."""
+    _last_tick[0] = max(time.monotonic(), _last_tick[0] + 0.001)
+    return _last_tick[0]
+
+
 async def test_an_online_players_shot_waits_for_its_rest_in_gspros_log_not_its_round_file(tmp_path):
     # Online play: GSPro's round file here has only this PC's players' strokes, so a friend's shot (an
     # "Online Generic Shot" in its log) has no stroke there to wait for.
@@ -2835,7 +2845,7 @@ async def test_a_local_swing_just_after_an_online_players_fire_isnt_taken_for_th
             e.gspro.apply(ev)
     log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
         "Online Generic Shot - updating shot in progress\n")
-    theirs = time.monotonic()
+    theirs = _tick()
     assert await e._remote_known(0, theirs)
     fires = e.gspro.fires
     # Theirs, queued behind other events (looked for from when it arrived), is still played.
@@ -2843,9 +2853,9 @@ async def test_a_local_swing_just_after_an_online_players_fire_isnt_taken_for_th
     assert await e._gspro_fired(0, theirs, queued)
     # A phantom swing (GSPro never plays it) within the fire's slack isn't vouched for by it.
     monkeypatch.setattr(round_detect, "UNPLAYED_SHOT_WAIT_SECONDS", 0.3)
-    assert not await e._gspro_fired(fires, time.monotonic())
+    assert not await e._gspro_fired(fires, _tick())
     # This PC's swing within the fire's slack, sent before the follower has its "Shot Fired".
-    impact = time.monotonic()
+    impact = _tick()
     monkeypatch.setattr(round_detect, "UNPLAYED_SHOT_WAIT_SECONDS", 5.0)
     known = asyncio.create_task(e._remote_known(fires, impact))
     await asyncio.sleep(0.2)
@@ -2996,13 +3006,13 @@ async def test_an_online_players_shot_isnt_taken_for_this_pcs_monitor_swings_fir
         for ev in parse_events(text):
             e.gspro.apply(ev)
     log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
-    mine = time.monotonic()
+    mine = _tick()
     e.gspro.mark_local(mine)
     assert not await e._remote_known(0, mine)
     fires = e.gspro.fires
     # An online player's launch, sent by GSPro's log's feed before its marker is followed.
     log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n")
-    theirs = time.monotonic()
+    theirs = _tick()
     known = asyncio.create_task(e._remote_known(fires, theirs))
     await asyncio.sleep(0.2)
     assert not known.done()
