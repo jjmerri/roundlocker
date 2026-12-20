@@ -65,3 +65,4 @@ pythonpath = ["scoring/src", "."]   # this checkout's scoring package, whatever 
 # keeps every test away from this PC's own RoundLocker Cloud pairing; tests.shard adds --shard I/N (CI's
 # Windows run is split with it).
 addopts = "-n auto -p tests.cloud_isolation -p tests.shard"
+faulthandler_timeout = 300   # a test stuck this long dumps every thread's stack (names a hang in CI's log)
