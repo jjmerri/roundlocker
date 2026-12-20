@@ -413,6 +413,51 @@ def _sides(slots: list[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
     return keys, {group: k for group, k in key.items() if isinstance(group, str)}
 
 
+def _online_slots(slots: list[dict[str, Any]], cards: list[dict[str, Any]], players: list[dict[str, Any]],
+                  shots: list[dict[str, Any]]) -> set[str]:
+    """The round's players who played on another PC (GSPro online), by slot: one on a side whose card
+    (its last) is marked online (every player on it was), or with no side, one whose own card is,
+    else with no card, whose every shot was another PC's. Their scores are this PC's estimates
+    from GSPro's log, and their own PC is the one to send their round: they aren't sent from here
+    (a friend could otherwise claim our estimate into their account, and the cloud keeps the first
+    it gets). A team with one of this PC's players on it stays whole: it's their round."""
+    last: dict[Any, dict[str, Any]] = {}
+    for c in cards:
+        last[c["side"]] = c
+    online_sides = {side for side, c in last.items() if c.get("online") == 1}
+    own_card: dict[str, list[int]] = {}
+    for pr in players:
+        if pr.get("slot_id") is not None:
+            own_card.setdefault(pr["slot_id"], []).append(pr.get("online") or 0)
+    shot_marks: dict[str, set[int]] = {}
+    for sh in shots:
+        if sh.get("slot_id") is not None:
+            shot_marks.setdefault(sh["slot_id"], set()).add(sh.get("online") or 0)
+    out = set()
+    for s in slots:
+        if s["side"] is not None:
+            if s["side"] in online_sides:
+                out.add(s["slot_id"])
+        elif s["slot_id"] in own_card:
+            if all(own_card[s["slot_id"]]):
+                out.add(s["slot_id"])
+        elif shot_marks.get(s["slot_id"]) == {1}:
+            out.add(s["slot_id"])
+    return out
+
+
+def online_slots(db: sqlite3.Connection, uuid: str) -> set[str]:
+    """_online_slots of a round in the season file."""
+    def rows(table: str, col: str, cols: str) -> list[dict[str, Any]]:
+        have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        pick = ", ".join(c if c in have else f"NULL AS {c}" for c in cols.split(", "))
+        return _rows(db, f"SELECT {pick} FROM {table} WHERE {col} = ? ORDER BY id", uuid)
+    return _online_slots(_rows(db, "SELECT slot_id, side FROM round_slots WHERE round_uuid = ?", uuid),
+                         rows("rounds", "round_uuid", "side, online"),
+                         rows("player_rounds", "round_uuid", "slot_id, online"),
+                         rows("shots", "record_uuid", "slot_id, online"))
+
+
 def _course_card(tees: list[dict[str, Any]], folder: str | None,
                  lengths: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """The course's own card as GSPro's course files have it (kept in course_tees as each course is
@@ -454,7 +499,8 @@ def body(db: sqlite3.Connection, uuid: str, unanswered: bool = False) -> tuple[d
     scorecard doesn't list its side's `players`: every slot and every scorecard carries its side's key
     (`side_id`, _sides). Not sent either: what only this PC's own pages use
     (a shot's raw launch-monitor message, what a track replaced, the row-level left-out and
-    excluded marks, which `edit` carries, and the record's change counters)."""
+    excluded marks, which `edit` carries, and the record's change counters). Nor are the round's
+    players who played on another PC (GSPro online: _online_slots), with their shots and cards."""
     with _txn(db):   # (one snapshot: a record's rows and its gen read together)
         rec = db.execute("SELECT * FROM round_records WHERE uuid = ?", (uuid,)).fetchone()
         if rec is None:
@@ -487,6 +533,23 @@ def body(db: sqlite3.Connection, uuid: str, unanswered: bool = False) -> tuple[d
                            " record_uuid = ?) AND ts > (SELECT MAX(ts) FROM shots WHERE record_uuid = ?)"
                            " AND record_uuid IS NOT ?", (uuid, uuid, uuid)).fetchone()[0]
     slots = _legacy_team(slots, cards)
+    if gone := _online_slots(slots, cards, players, shots):
+        names = {n for s in slots if s["slot_id"] in gone for n in (s.get("name"), s.get("player")) if n}
+        away = {s["side"] for s in slots if s["slot_id"] in gone and s["side"] is not None}
+        slots = [s for s in slots if s["slot_id"] not in gone]
+        # (an online stroke with no slot: theirs by name, never one on a slot of this PC's player)
+        shots = [s for s in shots if s.get("slot_id") not in gone
+                 and not (s.get("slot_id") is None and s.get("online") == 1 and s.get("player") in names)]
+        uid_of = {s["id"]: s["uid"] for s in shots}
+        tracks = [t for t in tracks if t["shot_id"] in uid_of]
+        dropped = {c["id"] for c in cards if c["side"] in away}
+        cards = [c for c in cards if c["id"] not in dropped]
+        weeks = [w for w in weeks if w["round_id"] not in dropped]
+        players = [p for p in players if p.get("slot_id") not in gone]
+        if league and isinstance(league.get("teams"), dict):
+            league = league | {"teams": {k: v for k, v in league["teams"].items() if k not in gone}}
+    # (an online player's own card: their PC's to send, even on a team of this PC's player that goes whole)
+    players = [p for p in players if p.get("online") != 1]
     keys, side_of = _sides(slots)
     card_side = {c["id"]: c["side"] for c in cards}
     # One card a side: its last (a booth that stopped between writing a round's cards and marking it
@@ -509,17 +572,17 @@ def body(db: sqlite3.Connection, uuid: str, unanswered: bool = False) -> tuple[d
         "slots": [_without(s, "round_uuid") | {"side_id": key}
                   | ({"claim_hash": claim_hash(codes[s["slot_id"]])} if s["slot_id"] in codes else {})
                   for s, key in zip(slots, keys)],
-        "shots": [_wire(s, "id", "session_id", "record_uuid", "player", "raw", "left_out", "excluded",
+        "shots": [_wire(s, "id", "session_id", "record_uuid", "player", "raw", "left_out", "excluded", "online",
                         flags=_SHOT_FLAGS, lists=("tags",), most=MAX_TAGS) for s in shots],
         "shot_tracks": [_wire(t, "shot_id", "was", lists=("flight", "roll")) | {"shot_uid": uid_of[t["shot_id"]]}
                         for t in tracks],
         "lines": [_without(ln, "id", "session_id", "record_uuid", "shot_id", "excluded")
                   | {"shot_uid": uid_of.get(ln["shot_id"])}
                   | ({"text": ln["text"][:MAX_TEXT]} if isinstance(ln["text"], str) else {}) for ln in lines],
-        "scorecards": [_wire(c, "id", "session_id", "round_uuid", "players", "excluded", flags=_CARD_FLAGS,
+        "scorecards": [_wire(c, "id", "session_id", "round_uuid", "players", "excluded", "online", flags=_CARD_FLAGS,
                              holes=("scores", "hole_pars"), dates=("date",)) | {"side_id": side_of[c["side"]]}
                        for c in cards if c["side"] in side_of],
-        "player_rounds": [_wire(p, "id", "session_id", "round_uuid", "player", "excluded", flags=_CARD_FLAGS,
+        "player_rounds": [_wire(p, "id", "session_id", "round_uuid", "player", "excluded", "online", flags=_CARD_FLAGS,
                                 holes=("scores", "hole_pars")) | {"penalties": _penalties(p, shots)} for p in players],
         "week_results": [_wire(w, "id", "round_id", "gross", "team_id", "flight", holes=("holes",))
                          | ({"side_id": side_of[card_side[w["round_id"]]]} if card_side.get(w["round_id"]) in side_of

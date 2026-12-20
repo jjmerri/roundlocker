@@ -555,6 +555,65 @@ def test_every_player_is_on_a_side_and_a_card_nobody_is_on_isnt_sent(tmp_path, a
     assert [(c["side"], c["side_id"]) for c in b["scorecards"]] == [("Ann & Bo", side["Ann"])]
 
 
+def test_players_on_another_pc_arent_sent_but_a_team_with_this_pcs_player_on_it_is(tmp_path, api):
+    """GSPro online: Bo played alone on another PC, so his slot, card and shots stay off the upload
+    (and off the venue's claim card); his own PC sends his round. Di played online on Cy's team: the
+    team's card and players go whole (it's Cy's round), but not Di's own estimated card."""
+    from commentator import cloud_cards
+
+    cfg, s, cl = _booth(tmp_path, api)
+    u = s.begin_round("r1", course="Pebble", players={p: None for p in ("Ann", "Bo", "Cy", "Di")})
+    for i, name in enumerate(("Ann", "Bo", "Cy", "Di")):
+        _hit(s, name, i + 1)
+    s.end_round(u, complete=True)
+    s.db.execute("UPDATE shots SET online = 1 WHERE player IN ('Bo', 'Di')")
+    for side, players, online in (("Ann", ["Ann"], 0), ("Bo", ["Bo"], 1), ("Cy & Di", ["Cy", "Di"], 0)):
+        s.db.execute("INSERT INTO rounds (session_id, ended_at, date, side, holes, round_uuid, online)"
+                     " VALUES (?, 9, '2026-01-01', ?, 9, ?, ?)", (s.session_id, side, u, online))
+        for name in players:
+            s.db.execute("UPDATE round_slots SET side = ? WHERE round_uuid = ? AND name = ?", (side, u, name))
+            s.db.execute("INSERT INTO player_rounds (session_id, ended_at, player, round_uuid, slot_id, online)"
+                         " VALUES (?, 9, ?, ?, (SELECT slot_id FROM round_slots WHERE name = ?), ?)",
+                         (s.session_id, name, u, name, int(name in ("Bo", "Di"))))
+    s.db.commit()
+    db = cloud_rounds.connect(cfg.db_path)
+    try:
+        name = dict(db.execute("SELECT slot_id, name FROM round_slots"))
+        assert sorted(name[c.slot_id] for c in cloud_cards.cards_for(db, u)) == ["Ann", "Cy", "Di"]
+    finally:
+        db.close()
+    assert _drain(cl, cfg).sent == [u]
+    b = api.puts[0][2]
+    slot = {sl["slot_id"]: sl["name"] for sl in b["slots"]}
+    assert sorted(slot.values()) == ["Ann", "Cy", "Di"]
+    assert sorted(slot[sh["slot_id"]] for sh in b["shots"]) == ["Ann", "Cy", "Di"]
+    assert sorted(c["side"] for c in b["scorecards"]) == ["Ann", "Cy & Di"]
+    assert sorted(slot[p["slot_id"]] for p in b["player_rounds"]) == ["Ann", "Cy"]
+    assert not any("online" in row for part in ("shots", "scorecards", "player_rounds") for row in b[part])
+
+
+def test_an_online_teammates_own_card_isnt_sent_with_no_one_else_online(tmp_path, api):
+    cfg, s, cl = _booth(tmp_path, api)
+    u = s.begin_round("r1", course="Pebble", players={"Cy": None, "Di": None})
+    _hit(s, "Cy", 1)
+    _hit(s, "Di", 2)
+    s.end_round(u, complete=True)
+    s.db.execute("UPDATE shots SET online = 1 WHERE player = 'Di'")
+    s.db.execute("INSERT INTO rounds (session_id, ended_at, date, side, holes, round_uuid)"
+                 " VALUES (?, 9, '2026-01-01', 'Cy & Di', 9, ?)", (s.session_id, u))
+    s.db.execute("UPDATE round_slots SET side = 'Cy & Di'")
+    for name in ("Cy", "Di"):
+        s.db.execute("INSERT INTO player_rounds (session_id, ended_at, player, round_uuid, slot_id, online)"
+                     " VALUES (?, 9, ?, ?, (SELECT slot_id FROM round_slots WHERE name = ?), ?)",
+                     (s.session_id, name, u, name, int(name == "Di")))
+    s.db.commit()
+    assert _drain(cl, cfg).sent == [u]
+    b = api.puts[0][2]
+    slot = {sl["slot_id"]: sl["name"] for sl in b["slots"]}
+    assert sorted(slot.values()) == ["Cy", "Di"] and len(b["shots"]) == 2 and len(b["scorecards"]) == 1
+    assert [slot[p["slot_id"]] for p in b["player_rounds"]] == ["Cy"]
+
+
 def test_an_old_one_ball_teams_players_go_on_its_cards_side(tmp_path, api):
     """Before the booth recorded a side's players, a scramble team's card was filed under the team's
     name and the migration left its players with no side: the card then went nowhere. One such card in

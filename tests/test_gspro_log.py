@@ -6,6 +6,7 @@ hole-out.
 """
 
 import re
+import time
 
 from commentator.sources import gspro_log
 from commentator.sources.gspro_log import (
@@ -210,6 +211,16 @@ def test_a_gspro_restart_after_the_booth_joined_its_round_starts_the_next_round_
         f.state.apply(ev)
     assert not f.state.sgt and f.state.round_ends == 1 and f.state.end_by_restart
 
+
+
+def test_a_booth_started_mid_round_knows_its_handicap_scoring(tmp_path):
+    p = tmp_path / "Player.log"
+    p.write_text("Loading Course file C:/Courses/a_gsp/a_gsp.gkd\nLoading course A\n * Shot Fired! *\n"
+                 "ActivePlayer: 0  currentHole: 0  strokes: 4  Previous Score: 0\n"
+                 "HCP: 1 stroke adjusted\n" + "x" * 500 + "\n")
+    f = GsproLogFollower(str(p))
+    f._prime()
+    assert f.state.hcp_scoring
 
 def test_a_course_files_path_holding_another_line_separator_is_one_line():
     events = parse_events("Loading Course file C:/Users/Jane Doe/Jane Doe.lib\u2028 x/Courses/riviera/riviera.gkd\n")
@@ -1424,3 +1435,66 @@ def test_a_saved_log_excerpt_keeps_only_the_course_files_folder_and_name():
     assert [e.course for e in parse_events(out) if e.kind == "course_file"] == ["riviera_gsp"]
     # A tournament's load stands for the selection every fixture round has.
     assert not any("'course'" in p for p in check_log(line + "\nEnd Round Button Click\n"))
+
+
+def test_an_online_players_shot_is_a_fire_of_its_own_never_the_local_players():
+    # GSPro 4.2 online (Lady Bay, 12-16): this PC's player (slot 1) fires and is scored; an online
+    # friend's shot logs its launch lines with no "Shot Fired", then "Online Generic Shot".
+    s = GsproState()
+    lines = ["ActivePlayer: 1  currentHole: 4  strokes: 0  Previous Score: 0",
+             " * ------- Shot Fired! ------- *",
+             "LaunchExt Vars: sp 64.9, el 29.53, az -0.39, ts 8024.64, sa -2.5, cy 0, id 1",
+             "LaunchExt - Regular Mode",
+             _landing("fairway"),
+             "ActivePlayer: 1  currentHole: 4  strokes: 1  Previous Score: 0",
+             "LaunchExt Vars: sp 87.32, el 26.28, az 0.57, ts 6524.92, sa 3.74, cy 0, id 1",
+             "Physics Settings: Green Firmness 1     Fairway Firmness 1    Course Type 1",
+             "LaunchExt - Regular Mode",
+             "Penalty Surface TVGrough, Spin77%, Speed 94%, VLA 100%",
+             "Non active palyer - duplicating atForcedShotData",
+             "Online Generic Shot - updating shot in progress",
+             _landing("green"),
+             "LaunchExt Vars: sp 2.97, el 0, az 0.75, ts 0, sa 0, cy 0, id 1",
+             "LaunchExt - Putting Mode",
+             "Online Generic Shot - updating shot in progress",
+             "Hole out !!! ",
+             " * ------- Shot Fired! ------- *",
+             "LaunchExt Vars: sp 30.1, el 20.0, az 0.1, ts 4000.0, sa 0.2, cy 0, id 1",
+             "LaunchExt - Regular Mode",
+             "ActivePlayer: 1  currentHole: 4  strokes: 1  Previous Score: 1"]
+    for line in lines:
+        for ev in parse_events(line):
+            s.apply(ev)
+    local, chip, putt, second = (s.fire_info(n) for n in (1, 2, 3, 4))
+    assert s.fires == 4 and s.shots_since_course == 4
+    assert not local.get("remote") and local["player"] == 1 and local["putting"] is False
+    assert local["landed"] == "fairway" and "penalty" not in local and not local.get("holed")
+    assert chip["remote"] and chip["player"] is None and chip["launch"]["sp"] == 87.32
+    assert chip["putting"] is False and chip["penalty"] == "rough" and chip["landed"] == "green"
+    assert chip["physics"]["green_firmness"] == 1
+    assert putt["remote"] and putt["putting"] is True and putt["holed"] and putt["player"] is None
+    # The friend's landing isn't the local player's lie, nor their hole-out his: his hole is still open.
+    assert second["player"] == 1 and second["score"] == 2 and not s.penalties(1)
+    assert s.lie_by[1] == "fairway"
+    assert s.hole_outs_of(1) == 0 and (1, 4) not in s.hole_scores and s.fire_of(3, time.monotonic()) == 3
+
+
+def test_an_online_players_splash_is_theirs_never_the_local_players():
+    s = GsproState()
+    for ev in parse_events(
+        "ActivePlayer: 0  currentHole: 1  strokes: 1  Previous Score: 0\n"
+        " * ------- Shot Fired! ------- *\n"
+        "LaunchExt Vars: sp 64.9, el 29.53, az -0.39, ts 8024.64, sa -2.5, cy 0, id 1\n"
+        "ActivePlayer: 0  currentHole: 1  strokes: 1  Previous Score: 1\n"
+        "LaunchExt Vars: sp 87.32, el 26.28, az 0.57, ts 6524.92, sa 3.74, cy 0, id 1\n"
+        "Online Generic Shot - updating shot in progress\n"
+    ):
+        s.apply(ev)
+    assert s.remote_wet() is False
+    for ev in parse_events("magnitude: 5.8 | yForce 3.2 | material water | SoundMultiplier 0.1\nHit_water\n"):
+        s.apply(ev)
+    assert s.remote_wet() is True and s.remote_wet(since=time.monotonic() + 1) is False
+    assert s.wet(0) is False
+    for ev in parse_events(" * ------- Shot Fired! ------- *\n"):
+        s.apply(ev)
+    assert s.remote_wet() is None

@@ -45,7 +45,7 @@ class GSProSniffer(ShotSource):
             if number is not None and number == self._last_shot_number:
                 continue
             self._last_shot_number = number
-            yield ShotEvent(shot=Shot.from_gspro(msg, self.player_info))
+            yield ShotEvent(shot=Shot.from_gspro(msg, self.player_info), from_monitor=True)
 
     async def raw_messages(self) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         from scapy.all import TCP, AsyncSniffer, conf  # heavy import, capture extra only

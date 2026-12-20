@@ -772,13 +772,20 @@ class IdentityMixin:
             self._outcomes_due.discard(fire)
             self._resettle.discard(fire)
 
-    def _shot_wet(self, player: str | None, since: float | None = None) -> bool:
+    def _shot_wet(self, player: str | None, since: float | None = None, fire: int | None = None) -> bool:
         """True when the GSPro log's Hit_water says this player's current shot went in the water. Used
         for the in-flight tease and the instant splash reaction. False when the log can't be attributed
         to a player (idx None) - don't fall through to wet(None), which would borrow the active player's
         wet state and mis-credit the splash to the wrong player. `since` (a monotonic time) gates the
-        in-flight tease to a splash seen after this shot's impact, so a stale earlier one can't fire it."""
+        in-flight tease to a splash seen after this shot's impact, so a stale earlier one can't fire it.
+        `fire` (GSPro's log's, once known) is the shot's own: an online player's has its splash on it
+        (stamped only while its ball was in play, so never a stale one, even from before the booth took
+        its impact). Without one, an online player's ball in play is the shot's."""
         gs = getattr(self, "gspro", None)
+        if gs is not None and gs.fire_info(fire).get("remote"):   # (this shot's own fire: an online player's)
+            return gs.fire_info(fire).get("wet_at") is not None
+        if gs is not None and fire is None and (online := gs.remote_wet(since)) is not None:
+            return online   # (an online player's ball: their splash, whatever they're named here)
         idx = self._gspro_idx(player)
         if gs is None or idx is None:
             return False

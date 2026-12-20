@@ -83,7 +83,8 @@ def test_connector_emits_a_shot_once_per_number(tmp_path):
     with p.open("a", encoding="utf-8") as f:
         f.write(_line(51, ball=True) + "\n" + _line(51, ball=True) + "\n")
 
-    assert len(_follow(src, 1)) == 1  # the duplicate second message is not re-emitted
+    [shot] = _follow(src, 1)  # the duplicate second message is not re-emitted
+    assert shot.from_monitor  # (this PC's launch monitor's: never an online player's shot)
 
 
 def test_connector_reads_shots_from_any_rollover_file(tmp_path):

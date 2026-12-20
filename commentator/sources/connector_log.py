@@ -192,7 +192,7 @@ class ConnectorLogSource(ShotSource):
                     log.info("Skipping stale shot %s: read %.1fs after GSPconnect logged it", num, age)
                     continue
                 try:
-                    event = ShotEvent(shot=Shot.from_gspro(msg), logged_at=logged)
+                    event = ShotEvent(shot=Shot.from_gspro(msg), logged_at=logged, from_monitor=True)
                 except Exception:
                     log.exception("Bad shot message, skipping: %s", msg)
                     continue

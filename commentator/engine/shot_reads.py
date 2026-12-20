@@ -517,7 +517,13 @@ class ShotReadsMixin:
         reads said."""
         if file_lie:
             return file_lie
-        if before.shot_number == 1:
+        # (an online player's "1" struck from a penalty surface, read off the green, or off another lie away
+        # from the tee's length, is a stale number: GSPro's log has no count of theirs to correct it by, so
+        # the lie read stands)
+        stale = info.get("remote") and (info.get("penalty") or (before.lie or "").lower() not in ("", "tee")
+                                        and ((before.lie or "").lower() == "green"
+                                             or self._at_tee_length(before, hole_label) is False))
+        if before.shot_number == 1 and not stale:
             return "tee"
         if (before.lie or "").lower() == "tee" and not shot.is_putt and self._at_tee_length(before, hole_label):
             return "tee"   # a re-tee (stroke and distance): the HUD's Tee, at the hole's full length

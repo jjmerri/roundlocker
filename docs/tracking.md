@@ -76,7 +76,9 @@ The shot feeds:
   (checked with GSPro set to yards; metric is untested).
 - **`gspro_sniffer`**: captures the Open Connect traffic on GSPro's port 921, for third-party
   connectors. Gets whatever club data the connector sends. Needs Npcap with loopback support and
-  an Administrator terminal.
+  an Administrator terminal. In online play, the other PCs' players' shots never cross this PC's
+  Open Connect traffic, so they're read from GSPro's own log beside it (ball data only; not with
+  `source.gspro_log_truth: false`, which leaves the booth no way to tell their shots from this PC's).
 - **`replay`**: an offline `.jsonl` of shots, for testing.
 
 Club data for other monitors: a shot that arrives without club data (any monitor but Uneekor) is

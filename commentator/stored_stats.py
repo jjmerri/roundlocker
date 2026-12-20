@@ -61,6 +61,9 @@ class StoredRound(Round):
     def playing(self, g: str, seq: int) -> bool:
         return False   # (a hole without a stored score had none: it isn't scored from the shots now)
 
+    def _online_only(self, gspro: list, records: list) -> bool:
+        return False   # (a ball with a stroke number unread or read twice is left as stored: recompute)
+
     def card_score(self, side: Side, seq: int) -> int | None:
         return self.side_scores.get(side.key, {}).get(seq)
 

@@ -40,6 +40,7 @@ class ShotRecord:
     drive_yards: float | None = None
     rest_lie: str | None = None
     synced: bool = False
+    online: bool = False   # an online player's (on their own PC): GSPro's log has none of their score lines
 
 
 class RecentLines(deque):

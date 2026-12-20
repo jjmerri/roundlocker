@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from commentator.config import Config
 from commentator.sources import build_source
 from commentator.sources.gspro_log_shots import GsproLogShotSource, parse_launch, shot_from_launch
@@ -559,3 +561,47 @@ def test_a_shot_aired_late_keeps_its_skill_test_impact():
 
     fire = _Fire(at=0.0, putter=False, event=ShotEvent(shot=Shot(), skill_test=True))
     assert GsproLogShotSource._aired(fire, Shot(carry=88.0)).skill_test
+
+
+def test_the_sniffers_feed_has_online_players_shots_from_gspros_log_and_never_this_pcs(tmp_path):
+    from commentator.models import ShotEvent
+    from commentator.sources.fallback import MonitorWithOnlineShots
+    log = tmp_path / "output_log.txt"
+    log.write_text("", encoding="utf-8")
+    cfg = Config()
+    cfg.source.type, cfg.source.gspro_log = "gspro_sniffer", str(log)
+    src = build_source(cfg)
+    assert type(src.monitor).__name__ == "GSProSniffer" and src.online.remote_only
+    assert not hasattr(src, "gspro_log")   # (GSPro's round file isn't watched for the monitor's shots)
+    theirs = "LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1"
+    online = GsproLogShotSource(str(log), poll_seconds=0.01, remote_only=True)
+
+    async def first():
+        it = online.events().__aiter__()
+        task = asyncio.ensure_future(it.__anext__())
+        await asyncio.sleep(0.05)
+        with log.open("a", encoding="utf-8") as f:   # this PC's swing, then an online player's
+            f.write(" * ------- Shot Fired! ------- *\n" + DRIVE + "\nLaunchExt - Regular Mode\n"
+                    "Online Generic Shot - updating shot in progress\n"   # (one with no Vars line of its own)
+                    + theirs + "\nLaunchExt - Regular Mode\nOnline Generic Shot - updating shot in progress\n")
+        return await asyncio.wait_for(task, 2)
+
+    ev = asyncio.run(first())
+    assert ev.shot.ball_speed == 135.36 and ev.online and not ev.from_monitor
+    mine = ShotEvent(shot=shot_from_launch(parse_launch(DRIVE)), from_monitor=True)
+    remote = ShotEvent(shot=shot_from_launch(parse_launch(theirs)))
+    got = _take(MonitorWithOnlineShots(_Feed([(0, mine)]), _Feed([(0.05, remote)])), 2)
+    assert got == [mine, remote]
+    # The sniffer failing stops the feed (the booth says its shot source stopped), as without the online one.
+
+    class Broken:
+        async def events(self):
+            raise RuntimeError("no scapy")
+            yield
+
+    with pytest.raises(RuntimeError, match="no scapy"):
+        _take(MonitorWithOnlineShots(Broken(), _Feed([])), 1)
+    assert _take(MonitorWithOnlineShots(_Feed([(0.05, mine)]), Broken()), 1) == [mine]   # (theirs failing: logged)
+    # GSPro's log not followed: the booth can't tell their shots from this PC's, so it takes none.
+    cfg.source.gspro_log_truth = False
+    assert type(build_source(cfg)).__name__ == "GSProSniffer"

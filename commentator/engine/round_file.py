@@ -693,8 +693,9 @@ class RoundFileMixin:
         tracks = self._file_tracks
         claimed = self.store.tracked_shots(t.shot_id for t in tracks)
         taken = set(claimed.values())
+        # (an online player's shot is never in this PC's round file)
         mine = [x for x in self.state.shots if x.round_id == r.id and x.shot_id is not None and not x.mulligan
-                and x.shot_id not in taken and x.shot.ball_speed is not None]
+                and not x.online and x.shot_id not in taken and x.shot.ball_speed is not None]
         # Shots in the order they were struck (handlers record out of order: a row id isn't).
         struck = sorted((x for x in self.state.shots if x.round_id == r.id and x.shot_id is not None),
                         key=lambda x: (x.impact_seq is None, x.impact_seq or 0, x.shot_id))

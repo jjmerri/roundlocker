@@ -116,9 +116,9 @@ class HudWatchMixin:
                     card_read_at = time.monotonic()
                     card = (await self.screen.read_hud_async(["scorecard"])).scorecard
                     if card:
-                        if any(card.scores.values()):
+                        if card.played:
                             self._keep_fixture_frame("scorecard")
-                        self._holes_played = len({h for s in card.scores.values() for h in s})
+                        self._holes_played = len(card.played)
                         self._holes_played_at = time.monotonic()
                         await self._events.put(ScorecardEvent(card=card))
                 continue
@@ -416,6 +416,10 @@ class HudWatchMixin:
             hud._chat_setup = [time.time() - (time.monotonic() - stamp[2]),
                                self._setup_brief(hud, player, hole=self.hole_number, par=self.current_par)]
             self._setups_seen.append(hud._chat_setup)
+        try:   # (the raw read: _preshot_model puts our own score to par in)
+            self._note_online_setup(hud, player)
+        except Exception:
+            log.exception("An online player's setup couldn't be noted")
         model_task = asyncio.create_task(self._preshot_model(hud, player, [image] if image else [], minimap_task,
                                                              putt_task))
         # If this setup is superseded before handle_preshot awaits the call, the task is orphaned;

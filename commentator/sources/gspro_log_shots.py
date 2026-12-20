@@ -104,11 +104,15 @@ class GsproLogShotSource(ShotSource):
     """Tails GSPro's log from its end and yields a shot for each one GSPro fires: from its
     `LaunchExt Vars` line, or from the shot files when the log has none."""
 
-    def __init__(self, path: str, poll_seconds: float = 0.1, backup: bool = False) -> None:
+    def __init__(self, path: str, poll_seconds: float = 0.1, backup: bool = False, remote_only: bool = False) -> None:
         self.configured = path
         self.path = live_log(path)
         self._checked = time.monotonic()
         self.backup = backup   # standing in for GSPconnect only while it's silent (sources/fallback.py)
+        # Online players' shots only (beside a feed of this PC's monitor that never has them): a Vars
+        # line with no "Shot Fired" before it, then GSPro's "Online Generic Shot".
+        self.remote_only = remote_only
+        self._online_vals: dict[str, float] | None = None
         self.poll = poll_seconds
         self._offset: int | None = None
         self._buf = ""
@@ -297,8 +301,25 @@ class GsproLogShotSource(ShotSource):
                 if self.on_impact is not None:
                     self.on_impact(fire.event)
 
+    def _online_events(self, lines: list[str], now: float) -> list[ShotEvent]:
+        """`remote_only`: online players' shots from new log lines. This PC's fires are passed over."""
+        out = []
+        for line in lines:
+            if _FIRED.search(line):
+                self._fired_at, self._online_vals = now, None
+            elif line.strip().startswith("Online Generic Shot"):
+                if (vals := self._online_vals) is not None and 0 < vals["sp"] < 250:
+                    log.info("GSPro log shot (an online player's): ball speed %s", vals["sp"])
+                    out.append(ShotEvent(shot=shot_from_launch(vals), online=True))
+                self._online_vals = None
+            elif (vals := parse_launch(line)) is not None:
+                self._online_vals = vals if self._fired_at is None else None   # (after a fire: this PC's)
+                self._fired_at = None
+        return out
+
     async def events(self) -> AsyncIterator[ShotEvent | HoleChangeEvent]:
         log.info("%s: GSPro's log %s (ball data only; no club data)",
+                 "Online players' shot feed" if self.remote_only else
                  "Backup shot feed, while GSPconnect is silent" if self.backup else "Shot feed", self.path)
         if not os.path.exists(self.path):
             log.warning("%s doesn't exist yet; waiting for GSPro to write it", self.path)
@@ -309,6 +330,11 @@ class GsproLogShotSource(ShotSource):
                 log.warning("Can't read %s: %s", self.path, e)
                 lines = []
             now = time.monotonic()
+            if self.remote_only:
+                for ev in self._online_events(lines, now):
+                    yield ev
+                await asyncio.sleep(self.poll)
+                continue
             for line in lines:
                 if _FIRED.search(line):
                     self._fired_at = self._last_fire = now

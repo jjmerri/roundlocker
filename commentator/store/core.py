@@ -195,7 +195,8 @@ class Store(ShotsMixin,
                  "outcome": "TEXT", "fmt": "TEXT", "attributed": "INTEGER NOT NULL DEFAULT 1",
                  "is_league": "INTEGER NOT NULL DEFAULT 1", "is_tournament": "INTEGER NOT NULL DEFAULT 0",
                  "mulligan": "INTEGER NOT NULL DEFAULT 0",
-                 "shared_ball": "INTEGER NOT NULL DEFAULT 0", "left_out": "INTEGER NOT NULL DEFAULT 0", "handed": "TEXT",
+                 "shared_ball": "INTEGER NOT NULL DEFAULT 0", "online": "INTEGER NOT NULL DEFAULT 0",
+                 "left_out": "INTEGER NOT NULL DEFAULT 0", "handed": "TEXT",
                  "excluded": "INTEGER NOT NULL DEFAULT 0",
                  "picked": "INTEGER", "tree_hits": "INTEGER", "total_from_log": "INTEGER NOT NULL DEFAULT 0",
                  "rest_ts": "REAL",   # when GSPro's log had the ball stop (wall clock), for highlight clips
@@ -213,7 +214,8 @@ class Store(ShotsMixin,
                         "complete": "INTEGER NOT NULL DEFAULT 1", "holes_played": "INTEGER",
                         "nine_to_par": "INTEGER", "nine_net_to_par": "INTEGER", "players": "TEXT",
                         "excluded": "INTEGER NOT NULL DEFAULT 0", "green_firmness": "INTEGER",
-                        "fairway_firmness": "INTEGER", "course_type": "INTEGER", "launch_monitor": "TEXT"}
+                        "fairway_firmness": "INTEGER", "course_type": "INTEGER", "launch_monitor": "TEXT",
+                        "online": "INTEGER NOT NULL DEFAULT 0"}
         for col, decl in rounds_added.items():
             if col not in have_rounds:
                 self.db.execute(f"ALTER TABLE rounds ADD COLUMN {col} {decl}")
@@ -222,7 +224,8 @@ class Store(ShotsMixin,
         have_pr = {r["name"] for r in self.db.execute("PRAGMA table_info(player_rounds)")}
         pr_added = {"putts": "INTEGER", "putt_holes": "INTEGER", "scores": "TEXT", "hole_pars": "TEXT",
                     "is_league": "INTEGER NOT NULL DEFAULT 1", "is_tournament": "INTEGER NOT NULL DEFAULT 0",
-                    "complete": "INTEGER NOT NULL DEFAULT 1", "holes_played": "INTEGER", "nine_to_par": "INTEGER", "excluded": "INTEGER NOT NULL DEFAULT 0"}
+                    "complete": "INTEGER NOT NULL DEFAULT 1", "holes_played": "INTEGER", "nine_to_par": "INTEGER", "excluded": "INTEGER NOT NULL DEFAULT 0",
+                    "online": "INTEGER NOT NULL DEFAULT 0"}
         for col, decl in pr_added.items():
             if col not in have_pr:
                 self.db.execute(f"ALTER TABLE player_rounds ADD COLUMN {col} {decl}")

@@ -578,6 +578,7 @@ class SourceConfig(BaseModel):
     #   (no club speed, path, face or strike location). On GSPro 3.59 the numbers come from the shot
     #   files GSPro saves once the ball stops, so there's no mid-flight call.
     # gspro_sniffer: capture Open Connect traffic on port 921 (third-party connectors; needs Npcap).
+    #   Online players' shots (never in this PC's traffic) come from GSPro's log beside it.
     type: Literal["connector_log", "gspro_log", "gspro_sniffer", "replay"] = "connector_log"
     connector_log: str = r"C:\GSProV1\Core\GSPC\ConnectDebug.txt"
     # Club data for shots that come without it (any monitor but Uneekor), read from the logs some

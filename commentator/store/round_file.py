@@ -100,7 +100,7 @@ class RoundFileMixin:
                  pinned.get(t.shot_id, -1), claimed.get(t.shot_id, -1))).fetchall()
             # (its course was checked when tied: but one known since to be another's isn't)
             tied = (pinned.get(t.shot_id), claimed.get(t.shot_id))
-            return [r for r in rows if (r["id"] in tied and not course_wrong(t.course_key, r)
+            return [r for r in rows if not r["online"] and (r["id"] in tied and not course_wrong(t.course_key, r)
                                         or course_ok(t.course_key, r)) and round_ok(t, r)
                     and abs(r["ball_speed"] - t.ball_speed) <= max(0.6, 0.01 * t.ball_speed)
                     and (r["id"] == pinned.get(t.shot_id) or round_file.names_fit(t.player, r["player"])
@@ -196,7 +196,8 @@ class RoundFileMixin:
         rows = self.db.execute(
             "SELECT * FROM shots WHERE ts >= ? AND ts <= ? AND ball_speed IS NOT NULL AND mulligan = 0"
             " AND outcome IS NOT 'gimme' ORDER BY ts, id", (now - window_s, now + 120)).fetchall()
-        rows = [r for r in rows if in_round(r)]   # (the file's round only)
+        # (the file's round only; and none of an online player's, of whom the file has no strokes)
+        rows = [r for r in rows if in_round(r) and not r["online"]]
 
         def blind(row) -> bool:
             return row["player"] is None or row["player"] == "unknown"

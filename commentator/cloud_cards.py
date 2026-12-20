@@ -150,10 +150,12 @@ def state(db: Any) -> tuple[set[str], set[str], bool, set[str]]:
 
 
 def cards_for(db: Any, uuid: str) -> list[Card]:
-    """A card for each of the round's players, in seat order, each with its own code."""
+    """A card for each of the round's players, in seat order, each with its own code. Not for one who
+    played on another PC (GSPro online): their round isn't sent from here (cloud_rounds.online_slots)."""
     codes = cloud_rounds.claim_codes(db, uuid)
-    slots = db.execute("SELECT slot_id, name FROM round_slots WHERE round_uuid = ? ORDER BY seat, slot_id",
-                       (uuid,)).fetchall()
+    away = cloud_rounds.online_slots(db, uuid)
+    slots = [s for s in db.execute("SELECT slot_id, name FROM round_slots WHERE round_uuid = ? ORDER BY seat, slot_id",
+                                   (uuid,)).fetchall() if s["slot_id"] not in away]
     if any(s["slot_id"] not in codes for s in slots):
         raise RuntimeError("a player joined as the codes were made")   # (tried again at the next look)
     slots = slots[:MAX_PLAYERS]

@@ -135,6 +135,8 @@ class ShotEvent:
     # may queue behind other events before it's handled.
     received_at: float | None = None
     received_fires: int | None = None
+    from_monitor: bool = False   # sent by this PC's launch monitor's connector: never an online player's
+    online: bool = False         # read off GSPro's log as an online player's: never this PC's monitor's
 
 
 @dataclass

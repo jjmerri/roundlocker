@@ -28,7 +28,7 @@ from . import changelog, handicap_index
 from . import night_totals as N
 from . import season_analytics as A
 from .sources.gspro_log import M_TO_YD
-from .round_record import (_late_gimmes, in_play, player_round_of, recorded, reuse, round_groups, round_rows,
+from .round_record import (_late_gimmes, in_play, online_hidden, player_round_of, recorded, reuse, round_groups, round_rows,
                            round_shots, shot_rounds, unsettled)
 from .store import DRIVE_SQL, is_drive
 
@@ -125,7 +125,9 @@ def connect(path: str | Path, league: Any = None) -> sqlite3.Connection:
     (a shot left out of the stats or excluded: none are; the player's hand: unknown). The tables
     themselves stay reachable as main.<table>. With `league` (a League), the views also show the
     league's names (league_names): a round's course by the schedule's name for it, and a player by
-    their roster name, as the league file has them now."""
+    their roster name, as the league file has them now. With online rounds hidden on the page
+    (set_online_shown), the views leave out what was played on another PC too (GSPro online: the rows
+    marked `online`), and temp.site_filter says so (round_record.online_hidden)."""
     from contextlib import closing
 
     # read-write (made query_only below): a read-only connection can't read a WAL file no other
@@ -148,11 +150,15 @@ def connect(path: str | Path, league: Any = None) -> sqlite3.Connection:
     db.execute("CREATE TEMP TABLE site_names (kind TEXT, stored TEXT, shown TEXT)")
     db.executemany("INSERT INTO site_names VALUES (?, ?, ?)",
                    sorted((k, a, b) for k, m in shown.items() for a, b in m.items()))
+    hide_online = not online_shown(db)
+    db.execute("CREATE TEMP TABLE site_filter (online_hidden INTEGER NOT NULL)")
+    db.execute("INSERT INTO site_filter VALUES (?)", (int(hide_online),))
     if not wal:
         db.commit()   # (the copy in memory: nothing else writes it)
-    for table, missing in (("shots", (("left_out", "0"), ("handed", "NULL"), ("excluded", "0"), ("is_tournament", "0"))),
-                           ("rounds", (("excluded", "0"), ("is_tournament", "0"))),
-                           ("player_rounds", (("excluded", "0"), ("is_tournament", "0"))),
+    for table, missing in (("shots", (("left_out", "0"), ("handed", "NULL"), ("excluded", "0"), ("is_tournament", "0"),
+                                      ("online", "0"))),
+                           ("rounds", (("excluded", "0"), ("is_tournament", "0"), ("online", "0"))),
+                           ("player_rounds", (("excluded", "0"), ("is_tournament", "0"), ("online", "0"))),
                            ("lines", (("excluded", "0"),)),
                            *((t, ()) for t in _COURSE_TABLES)):
         cols = [r[1] for r in db.execute(f"PRAGMA main.table_info({table})")]
@@ -160,7 +166,9 @@ def connect(path: str | Path, league: Any = None) -> sqlite3.Connection:
             continue
         have = set(cols)
         extra = "".join(f", {v} AS {c}" for c, v in missing if c not in have)
-        where = " WHERE excluded = 0" if "excluded" in have else ""
+        kept = (["excluded = 0"] if "excluded" in have else []) \
+            + (["online = 0"] if hide_online and "online" in have and table in _ONLINE_TABLES else [])
+        where = " WHERE " + " AND ".join(kept) if kept else ""
         named = {c: e for c in cols if (e := _shown_sql(c, table, shown)) != c}
         if not extra and not where and not named:
             continue
@@ -168,6 +176,40 @@ def connect(path: str | Path, league: Any = None) -> sqlite3.Connection:
         db.execute(f"CREATE TEMP VIEW {table} AS SELECT {picked}{extra} FROM main.{table}{where}")
     db.execute("PRAGMA query_only = ON")   # a slip can't change the snapshot either
     return db
+
+
+_ONLINE_TABLES = ("shots", "rounds", "player_rounds")   # with an `online` column (connect's views)
+ONLINE_SHOWN = "online_shown"   # page_settings' key: "0" hides online rounds from the stats (shown when unset)
+
+
+def online_shown(db: sqlite3.Connection) -> bool:
+    """Whether the stats (this PC's page and the site published from it) take in what was played on
+    another PC (GSPro online): shown unless hidden on the page (set_online_shown)."""
+    try:
+        row = db.execute("SELECT value FROM main.page_settings WHERE key = ?", (ONLINE_SHOWN,)).fetchone()
+    except sqlite3.OperationalError:   # (a file from before page_settings)
+        return True
+    return row is None or row[0] != "0"
+
+
+def set_online_shown(db_path: str | Path, shown: bool) -> None:
+    """Show online rounds in the stats, or hide them (connect): the rows stay, marked, and the booth's
+    own commentary goes on using them."""
+    from contextlib import closing
+
+    with closing(sqlite3.connect(db_path, timeout=10)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS page_settings (key TEXT PRIMARY KEY, value TEXT)")
+        db.execute("INSERT OR REPLACE INTO page_settings (key, value) VALUES (?, ?)", (ONLINE_SHOWN, "1" if shown else "0"))
+        db.commit()
+
+
+def has_online(db: sqlite3.Connection) -> bool:
+    """Whether any round kept (hidden or not) has a side or player who played on another PC."""
+    for table in ("rounds", "player_rounds"):
+        if "online" in {r[1] for r in db.execute(f"PRAGMA main.table_info({table})")} and db.execute(
+                f"SELECT 1 FROM main.{table} WHERE online = 1 AND excluded != {DELETED} LIMIT 1").fetchone():
+            return True
+    return False
 
 
 def file_stamp(path: str | Path) -> tuple:
@@ -335,15 +377,18 @@ def excluded_rounds(db: sqlite3.Connection) -> list[dict[str, Any]]:
     out: dict[int, dict[str, Any]] = {}
     have = {r[1] for r in db.execute("PRAGMA main.table_info(rounds)")}
     tour = "is_tournament" if "is_tournament" in have else "0 AS is_tournament"
+    online = "online" if "online" in have else "0"
+    shown = "" if online == "0" or not online_hidden(db) else " AND online = 0"   # (as the views leave them)
     for r in db.execute("SELECT id, ended_at, date, course, format, side, holes, holes_played, gross, is_league,"
-                        f" {tour} FROM main.rounds WHERE excluded = {EXCLUDED} ORDER BY ended_at DESC, id DESC"):
+                        f" {tour}, {online} AS online FROM main.rounds WHERE excluded = {EXCLUDED}{shown}"
+                        " ORDER BY ended_at DESC, id DESC"):
         rnd = of_row.get(r["id"], r["id"])
         g = out.setdefault(rnd, {"round": rnd, "round_end": end_of[rnd], "date": r["date"], "course": r["course"],
                                  "format": r["format"] or "individual", "holes": r["holes"],
                                  "played": r["holes_played"] if r["holes_played"] is not None else r["holes"],
                                  "league": bool(r["is_league"]), "tournament": bool(r["is_tournament"]),
                                  "sides": []})
-        g["sides"].append({"side": r["side"], "gross": r["gross"]})
+        g["sides"].append({"side": r["side"], "gross": r["gross"], **({"online": True} if r["online"] else {})})
     return list(out.values())
 
 
@@ -648,6 +693,8 @@ def rounds(db: sqlite3.Connection, context: str | None = None,
             # when this side hit its first shot of the round (its players' earliest, or its own GSPro
             # profile's: a team's shared one): the order they teed off
             "teed": min((first[(rnd, p)] for p in {*(played_by or []), r["side"]} if (rnd, p) in first), default=None),
+            # played on another PC (GSPro online): scored from this PC's log, so an estimate
+            "online": bool(r["online"]),
         })
     return out
 
@@ -1658,6 +1705,8 @@ def summary(db: sqlite3.Connection, context: str | None = None,
             "has_tournament": has_tournament, "gimme_ft": usual,
             "players": people,
             "rounds": rounds_, **(_editing(db) if local else {}), **highlights_by_period(db, context, season=season),
+            # whether there are rounds played on another PC, and (on this PC's page) whether they're shown
+            "has_online": has_online(db), **({"online_shown": not online_hidden(db)} if local else {}),
             "season_from": season_start(season), "predictions": predictions(db, names),
             "courses": A.courses(db, context),
             "booth": _booth(db, names), "broadcasts": A.broadcasts(db),
@@ -1740,6 +1789,8 @@ def make_server(db_path: str | Path, port: int = 8765, names: dict[str, str] | N
             path = urlparse(self.path).path
             if m := re.fullmatch(r"/api/recordings/([^/]+)/delete", path):
                 return self._delete_video(m.group(1))
+            if path == "/api/settings/online":
+                return self._set_online()
             if not (m := re.fullmatch(r"/api/rounds/(\d+)/(excluded|delete|league)", path)):
                 return self._send(404, b"not found", "text/plain")
             try:
@@ -1777,6 +1828,25 @@ def make_server(db_path: str | Path, port: int = 8765, names: dict[str, str] | N
                     log.exception("After a stats page edit")
             self._send(200, json.dumps({"id": ident, {"delete": "deleted"}.get(key, key): value}).encode(),
                        "application/json")
+
+        def _set_online(self):
+            """Show online rounds in the stats, or hide them: {"shown": true/false}."""
+            try:
+                body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 1024)) or b"{}")
+                if not isinstance(body.get("shown"), bool):
+                    raise ValueError("shown must be true or false")
+                set_online_shown(db_path, body["shown"])
+                refresh()
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                return self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+            except (OSError, sqlite3.Error) as e:
+                return self._send(500, json.dumps({"error": str(e)}).encode(), "application/json")
+            if on_change is not None:
+                try:
+                    on_change()
+                except Exception:   # the setting is saved either way
+                    log.exception("After a stats page setting")
+            return self._send(200, json.dumps({"online_shown": body["shown"]}).encode(), "application/json")
 
         def _drop_videos(self) -> None:
             """After a round is deleted: the videos no round kept is on any more. The round is gone

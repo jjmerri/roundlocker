@@ -61,7 +61,7 @@ class RoundDetectMixin:
         read, so no opening tee was ever seen): join it at the next setup. The last round's own card, or
         that round played on past where the booth ended it, isn't a new one."""
         g = self.gspro
-        if self._card_join or not self._log_rounds or not any(card.scores.values()):
+        if self._card_join or not self._log_rounds or not card.played:
             return
         if g.mode != "course" or not g.shots_since_course or g.course_entries == self._courses_at_round_end:
             return
@@ -181,13 +181,14 @@ class RoundDetectMixin:
         after impact. GSPconnect can also send a swing GSPro never plays mid-round (it hung and was
         restarted): it aired as a 2-yard drive and went into the stats. A shot that queued behind other
         events is looked for from when it arrived, so its fire isn't taken for an earlier or later shot's."""
+        shot = impact   # (as its fire was claimed: _remote_known)
         if event is not None and event.received_at is not None and event.received_fires is not None:
             fires0, impact = event.received_fires, event.received_at
         deadline = impact + UNPLAYED_SHOT_WAIT_SECONDS
 
         def fired() -> bool:
             # Only a fire within this shot's window: a later real swing mustn't vouch for a phantom.
-            n = self.gspro.fire_of(fires0, impact)
+            n = self.gspro.fire_of(fires0, impact, shot=shot)
             return n is not None and self.gspro._fire_at.get(n, float("inf")) <= deadline
 
         while not fired():
@@ -195,6 +196,35 @@ class RoundDetectMixin:
                 return False
             await asyncio.sleep(0.1)
         return True
+
+    async def _remote_known(self, fires0: int, impact: float) -> bool:
+        """`_remote_shot`, once GSPro's log has this shot's fire (or `_gspro_fired` would give up on it).
+        A local shot's "Shot Fired" comes before the Vars line the log's shot feed sends it from, but an
+        online player's marker ("Online Generic Shot") only after it: the follower can still be a read
+        behind it when the feed's shot gets here, and the shot mustn't be taken for this PC's meanwhile."""
+        if self._fire_log_followed():
+            deadline = impact + UNPLAYED_SHOT_WAIT_SECONDS
+            while self.gspro.fire_of(fires0, impact) is None:
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.05)
+        if (n := self.gspro.fire_of(fires0, impact)) is not None:
+            self.gspro.claim_fire(n, impact)
+        return self._remote_shot(fires0, impact)
+
+    def _claim_later(self, fires0: int, impact: float) -> None:
+        """This PC's monitor's swing: claim its fire once GSPro's log has it (so an online player's shot
+        doesn't take it), without holding the swing's commentary for the log."""
+        tasks = self.__dict__.setdefault("_claim_tasks", set())
+        task = asyncio.create_task(self._remote_known(fires0, impact), name="fire-claim")
+        tasks.add(task)
+        task.add_done_callback(lambda t: (tasks.discard(t), t.cancelled() or t.exception()))
+
+    def _remote_shot(self, fires0: int, impact: float) -> bool:
+        """An online player's shot (GSPro's log: played on this PC as their own PC sent it). GSPro keeps
+        nothing of theirs here but the shot: no score line names them, and its round file has only this
+        PC's players' strokes, so neither is waited on for it."""
+        return bool(self.gspro.fire_info(self.gspro.fire_of(fires0, impact)).get("remote"))
 
     def _on_range(self) -> bool:
         """GSPro is on the driving range, or in a Skill Test (its practice area, or a custom round picked
@@ -360,6 +390,15 @@ class RoundDetectMixin:
                 self._note_departures(r)
                 self._squabbit_kick()
                 self._note_log_scores(r)
+        ended_hcp = g.round_ends != self._log_round_ends and getattr(g, "last_hcp_scoring", False)
+        if live and (g.hcp_scoring or ended_hcp) and not r.hcp_scoring:
+            try:   # (online players' scores had from their net scores to par go)
+                r.note_hcp_scoring()
+                self._settle_online_concedes(r)
+            except Exception:
+                log.exception("Round %s: online players' scores under handicap scoring", r.id)
+        if live:
+            self._note_balls_copied(r)
         if g.round_completes != self._log_round_completes:
             self._log_round_completes = g.round_completes
             if live and not r.log_complete:
@@ -371,7 +410,8 @@ class RoundDetectMixin:
             log.info("Round %s: GSPro's layout has %s holes in the round (was counting %s)", r.id,
                      g.active_holes, r.holes)
             r.set_holes(g.active_holes, confirmed=True)
-        if live and r.log_complete and not self._round_end_queued and r.complete():
+        # (Not on online players' inferred scores: their final card may yet come to correct them.)
+        if live and r.log_complete and not self._round_end_queued and r.complete(online=False):
             self._round_end_queued = True
             self._events.put_nowait(RoundEndEvent(reason="final scorecard"))
         if g.round_ends != self._log_round_ends:
@@ -417,7 +457,9 @@ class RoundDetectMixin:
         """A score GSPro's log has just posted on the hole in play: what the scorecard showing it would set
         off (the group's last-side wrap, the wrap played on the last putt), with no card read."""
         key = (r.id, r.seq)
-        posted = {g: v for g in r.roster if (v := r.log_scores.get(g, {}).get(r.seq)) is not None}
+        # (and an online player's, which GSPro's log has none of: Round.set_online_score)
+        posted = {g: v for g in r.roster if (v := r.log_scores.get(g, {}).get(r.seq)) is not None
+                  or (v := r.online_scores.get(g, {}).get(r.seq)) is not None}
         was = self._log_posted[1] if self._log_posted and self._log_posted[0] == key else {}
         self._log_posted = (key, posted)
         if any(was.get(g) != v for g, v in posted.items()):

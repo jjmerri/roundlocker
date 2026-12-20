@@ -28,7 +28,7 @@ LIES = ("deep rough", "semi rough", "pine straw", "cart path", "fairway", "rough
 # lose the elevation arrow between them ("5ft 5 ▼0ft 0" as "5ft 50ft 0"), hence a single inch digit
 # when the next is the elevation's.
 DISTANCE = re.compile(r"(\d+(?:\.\d+)?)\s*(m|yds?|ft)(?![a-z])(?:(?<=ft)\s*(1[01]|\d)(?!\s*ft\b))?", re.IGNORECASE)
-SCORE = re.compile(r"\((E|[+-]\d+)\)")
+SCORE = re.compile(r"\((E|[+-]\d+)(?:/\d+)?\)")   # (a skins game adds the skins won: "+2/5")
 SHOT = re.compile(r"\bshot\s*(\d+)", re.IGNORECASE)
 PAR = re.compile(r"\bpar\s*(\d)", re.IGNORECASE)
 HOLE = re.compile(r"\bhole\s*(\d{1,2})\b", re.IGNORECASE)
@@ -120,6 +120,13 @@ class Scorecard:
     index: dict[int, int] = field(default_factory=dict)
     # Row name as GSPro shows it (often upper case) -> hole -> strokes. Unplayed holes are absent.
     scores: dict[str, dict[int, int]] = field(default_factory=dict)
+    hcp: bool = False   # handicap scoring's net and gross rows were on it
+    net_holes: set[int] = field(default_factory=set)   # holes with a score on a net row (not a score itself)
+
+    @property
+    def played(self) -> set[int]:
+        """Holes with a score on any row, net ones included: evidence holes were played."""
+        return {h for s in self.scores.values() for h in s} | self.net_holes
 
 
 def _fmt_distance(m: re.Match) -> str:
@@ -138,9 +145,9 @@ def parse_player_box(items: list[str]) -> dict:
     else:
         # On the tee GSPro shows the score bare ("+4", "E"), not in brackets after a stroke ordinal.
         head = text[:m.start()] if (m := SHOT.search(text)) else text
-        if (words := head.split()) and SCORE_BADGE.match(words[-1]):
-            out["score_to_par"] = words[-1]
-        elif badge := next((t.strip() for t in items if SCORE_BADGE.match(t.strip())), None):
+        if (words := head.split()) and (b := SCORE_BADGE.match(words[-1])):
+            out["score_to_par"] = b.group(1)
+        elif badge := next((b.group(1) for t in items if (b := SCORE_BADGE.match(t.strip()))), None):
             out["score_to_par"] = badge  # 3.59: the bare score sits on the name bar
     # The first distance after "Shot N" is to the pin; the second is elevation.
     after_shot = text[m.end():] if (m := SHOT.search(text)) else text
@@ -393,7 +400,7 @@ def _rows(items: list[OcrItem]) -> list[list[OcrItem]]:
     return [sorted(r, key=lambda i: i.x) for r in rows]
 
 
-SCORE_BADGE = re.compile(r"^(E|[+-]\d+)$")
+SCORE_BADGE = re.compile(r"^(E|[+-]\d+)(?:/\d+)?$")   # (a skins game adds the skins won: "+2/5")
 LIE_CELL = re.compile(r"(?:{0})(?:\s+(?:{0}))*".format("|".join(re.escape(lie) for lie in (*LIES, "deep", *SHORT_LIES))))
 
 
@@ -424,7 +431,7 @@ def parse_others(items: list[OcrItem]) -> list[OtherPlayer]:
         name = next((t for t in names if not is_lie_cell(t)), None)
         if name is None and names and not (distance and pending):
             name = names[0]
-        score = next((t for t in texts if SCORE_BADGE.match(t)), None)
+        score = next((b.group(1) for t in texts if (b := SCORE_BADGE.match(t))), None)
         if name and not distance:
             pending = (name, score)
             continue
@@ -441,6 +448,9 @@ def parse_others(items: list[OcrItem]) -> list[OtherPlayer]:
 # was added to a round as a third player).
 SCORECARD_LABELS = {"hole", "par", "index", "hcp", "handicap", "distance", "yards", "out", "in", "total", "scorecard",
                     "statistics", "team score", "team"}
+# Handicap scoring gives each player two rows: "Name (HCP: 5)", net, then "Name (Gross)".
+HCP_ROW = re.compile(r"^(?P<name>.*?\S)\s*(?:[(\[{]\s*(?P<a>hcp|gross)\b.*|(?P<b>hcp)\s*[:;].*|(?P<c>gross)\s*[)\]}].*)$",
+                     re.I)
 
 
 def parse_scorecard(items: list[OcrItem]) -> Scorecard | None:
@@ -473,7 +483,17 @@ def parse_scorecard(items: list[OcrItem]) -> Scorecard | None:
     for row in rows[rows.index(header) + 1:]:
         label = row[0]
         name = label.text.strip()
-        if label.x > first_x - spacing * 0.5 or ":" in name or not re.search(r"[A-Za-z]", name):
+        if label.x > first_x - spacing * 0.5:
+            continue
+        # (OCR may split the suffix off into a box of its own)
+        whole = " ".join(i.text.strip() for i in row if i.x <= first_x - spacing * 0.5)
+        if (hcp := HCP_ROW.match(whole)) is not None:
+            card.hcp = True
+            if (hcp["a"] or hcp["b"] or hcp["c"]).lower() == "hcp":
+                card.net_holes |= {h for h, v in values(row).items() if 0 <= v <= 15}
+                continue   # net: the gross row is the score
+            name = hcp["name"]
+        if ":" in name or not re.search(r"[A-Za-z]", name):
             continue
         key = " ".join(name.lower().split())
         if key == "par":

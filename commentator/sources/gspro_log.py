@@ -241,6 +241,14 @@ def parse_events(text: str) -> list[LogEvent]:
                 out.append(LogEvent("wrong_hole"))
             elif "Shot Fired" in line:
                 out.append(LogEvent("shot_fired"))
+            elif line.startswith("Online Generic Shot"):
+                # Online play: another player's shot, played on this PC as their PC sends it. GSPro logs no
+                # "Shot Fired" for it, only its launch lines (Vars, mode) and then this.
+                out.append(LogEvent("online_shot"))
+            elif line.startswith("Turn OFF waiting for players"):
+                # Online play: every player's PC has the ball in play at rest (logged after an online
+                # player's hole-out or splash, before the next shot): GSPro's turn goes on.
+                out.append(LogEvent("online_turn_over"))
             elif m := _LAUNCH_VARS.match(line):
                 vals = {k: float(v) for k, v in _LAUNCH_PAIR.findall(m.group(1))}
                 if "sp" in vals:
@@ -297,6 +305,10 @@ def parse_events(text: str) -> list[LogEvent]:
                 out.append(LogEvent("skip_hole", hole=int(line.split()[2])))
             elif line.startswith("Round Is Complete"):
                 out.append(LogEvent("round_complete"))
+            elif line.startswith("HCP") and "stroke" in line and "adjusted" in line:
+                # Handicap scoring on: logged as a player on this PC holes out (one with a handicap), just
+                # after their gross score line, as GSPro takes their strokes off for the net.
+                out.append(LogEvent("hcp_scoring"))
             elif line.startswith("Select Custom Round"):
                 # A Skill Test's custom round (a drill like 20 wedges from 90 yards) picked, just before its
                 # course's `Selected Course:`; "PlayLevelLoaded - Is Custom Round" ends its load.
@@ -439,7 +451,11 @@ class GsproState:
     # FlightScope, Foresight, OpenAPI for a third-party connector, ...); None until a shot logs it.
     lm_connection: str | None = None
     last_sgt: bool = False            # the last ended round's, kept past its reset like last_hole_scores
+    last_hcp_scoring: bool = False    # the last ended round's (an End Round can come with its first HCP line): till the next's
     round_completes: int = 0          # "Round Is Complete"s seen (every hole in the round holed out)
+    # This round is scored with handicaps (an "HCP: n stroke adjusted" logged): the scores to par on
+    # screen are net. (Not logged for a scratch player, so it can be on without this.)
+    hcp_scoring: bool = False
     # "AllPlayersHoledOut"s seen: the group finished a hole, and GSPro is about to show the scorecard.
     # Logged for every hole from 3.59; 3.1 misses some (holes that log only "Hole out !!!").
     holes_finished: int = 0
@@ -495,6 +511,15 @@ class GsproState:
     _unowned_wet: float | None = None
     _unowned_outs: int = 0
     _material_since_fire: bool = False   # the landing's material since the last "Shot Fired": its first bounce
+    # Online play: another PC's player's shot. GSPro logs its launch lines (Vars, physics, a penalty
+    # surface, its mode) with no "Shot Fired" before them, then "Online Generic Shot". They're held in
+    # `_online_launch` until that line makes the shot a fire, its info "remote" True. `_remote_fire` is
+    # that fire while its ball is in play: its landing, hole-out or splash is its own, never the local
+    # player's, and no score line ever credits it (GSPro logs only this PC's players' scores).
+    # `_launch_open`: a "Shot Fired" whose Vars line hasn't come yet (a Vars line with none open is remote).
+    _launch_open: bool = False
+    _online_launch: dict | None = None
+    _remote_fire: int | None = None
     # Every "Shot Fired" (a running count that never resets), when it was ingested (monotonic), and
     # what GSPro logged for it (putting/regular mode, the penalty surface it was struck from, who hit
     # it), so the engine can ask how GSPro played a given shot.
@@ -502,6 +527,9 @@ class GsproState:
     _fire_at: dict = field(default_factory=dict)
     _fire_info: dict = field(default_factory=dict)
     _fires_by: dict = field(default_factory=dict)     # index -> that player's recent fire numbers
+    _fire_claims: dict = field(default_factory=dict)  # fire -> (its time, the impact of the shot found as it)
+    _local_impacts: dict = field(default_factory=dict)   # impacts of swings this PC's monitor sent (an ordered set)
+    _online_impacts: dict = field(default_factory=dict)  # impacts of shots known as online players' (the same)
     # Setups ("Logging tdist" lines) per player index, a running count that never resets. GSPro sets the
     # shooter up again the moment the ball stops, and a gimmie is logged right after that setup, so the
     # first setup after a shot is where that shot's result (conceded or not) is final.
@@ -627,8 +655,9 @@ class GsproState:
         elif ev.kind == "lm_connection":
             self.lm_connection = ev.display
         elif ev.kind == "physics":
-            if self.fires in self._fire_info:   # logged just after the shot it was played with
-                held = self._fire_info[self.fires].setdefault("physics", {})
+            target = self._online_launch if self._online_launch is not None else self._fire_info.get(self.fires)
+            if target is not None:   # logged just after the shot it was played with
+                held = target.setdefault("physics", {})
                 for k, v in (ev.physics or {}).items():
                     held.setdefault(k, v)   # the first of a shot's repeated LM Type lines
         elif ev.kind == "sgt":
@@ -673,6 +702,8 @@ class GsproState:
             self._finish_picked()
         elif ev.kind == "all_holed_out":
             self.holes_finished += 1
+        elif ev.kind == "hcp_scoring":
+            self.hcp_scoring = True
         elif ev.kind == "layout":
             self.pars = ev.pars or []
             if ev.active:
@@ -686,16 +717,20 @@ class GsproState:
         elif ev.kind == "aim":
             self._aim = ev.pos
         elif ev.kind == "bounce":
-            if self._unowned_fire is not None and self._unowned_fire in self._fire_info:
-                self._fire_info[self._unowned_fire]["descent"] = ev.descent
+            if (n := self._landing_fire()) is not None and n in self._fire_info:
+                self._fire_info[n]["descent"] = ev.descent
         elif ev.kind == "sound_material":
             if not self._material_since_fire:   # the first bounce is the landing
                 self.apply(LogEvent("material", surface=ev.surface))
         elif ev.kind == "material":
             self._material_since_fire = True
-            self.lie = self._pending_lie = ev.surface
-            if self._unowned_fire is not None and self._unowned_fire in self._fire_info:
-                self._fire_info[self._unowned_fire]["landed"] = ev.surface   # where that shot first came down
+            if self._remote_fire is not None:   # another PC's ball: not the local player's lie
+                if self._remote_fire in self._fire_info:
+                    self._fire_info[self._remote_fire]["landed"] = ev.surface
+            else:
+                self.lie = self._pending_lie = ev.surface
+                if self._unowned_fire is not None and self._unowned_fire in self._fire_info:
+                    self._fire_info[self._unowned_fire]["landed"] = ev.surface   # where that shot first came down
         elif ev.kind == "tdist":
             self.to_pin, self.gimmie = ev.to_pin, ev.gimmie
             self._tdist_last = (self.active_player, ev.to_pin)
@@ -734,35 +769,44 @@ class GsproState:
         elif ev.kind == "shot_fired":
             self.pick_screen_up = False
             self._wrong_hole_next = False   # a correction's score line comes before any next shot
-            self.shots_since_course += 1
-            self.live_shots_since_course += 1
-            self.fires += 1
-            self._material_since_fire = False
-            self._tdist_last = None
-            self._fire_at[self.fires] = time.monotonic()
-            self._fire_info[self.fires] = info = {"player": None}
+            info = self._new_fire()
             if self._aim is not None:
                 info["aim"] = self._aim
             self._aim = None
-            for old in [n for n in self._fire_at if n <= self.fires - 40]:
-                self._fire_at.pop(old, None)
-                self._fire_info.pop(old, None)
+            self._launch_open = True
             # Who hit it isn't known yet: the player last selected may not be the one swinging ("Next
             # Player" hands the clock over without a new select block, and the round's first shot has
             # none at all). The shooter's own score line comes next, so the shot is credited there.
             self._unowned_fire, self._unowned_wet, self._unowned_outs = self.fires, None, 0
+        elif ev.kind == "online_shot":
+            held, self._online_launch = self._online_launch or {}, None
+            info = self._new_fire()
+            info.update(held)
+            info["remote"] = True
+            self._launch_open = False
+            self._remote_fire = self.fires
+        elif ev.kind == "online_turn_over":
+            if self._remote_fire in self._fire_info:   # (an online player's rest: no score line of theirs)
+                self._fire_info[self._remote_fire].setdefault("rest_at", time.monotonic())
         elif ev.kind == "hit_water":
-            if self._unowned_fire is not None:
+            if self._remote_fire is not None:
+                if self._remote_fire in self._fire_info:
+                    self._fire_info[self._remote_fire]["wet_at"] = time.monotonic()
+            elif self._unowned_fire is not None:
                 self._unowned_wet = time.monotonic()
             elif self.active_player is not None:
                 self._wet_since_shot[self.active_player] = True
                 self._wet_at[self.active_player] = time.monotonic()
         elif ev.kind == "launch":
-            if self.fires in self._fire_info:
+            if not self._launch_open:   # no "Shot Fired" waiting on it: an online player's shot
+                self._online_launch = {"launch": ev.launch}
+            elif self.fires in self._fire_info:
+                self._launch_open = False
                 self._fire_info[self.fires].setdefault("launch", ev.launch)
         elif ev.kind == "launch_mode":
-            if self.fires in self._fire_info:
-                self._fire_info[self.fires]["putting"] = ev.putting
+            target = self._online_launch if self._online_launch is not None else self._fire_info.get(self.fires)
+            if target is not None:
+                target["putting"] = ev.putting
         elif ev.kind == "hazard":
             if self.fires in self._fire_info:
                 self._fire_info[self.fires].setdefault("hazard", ev.pos)
@@ -793,10 +837,11 @@ class GsproState:
                 self._fire_info[self.fires].setdefault("rest_at", time.monotonic())
         elif ev.kind == "penalty_surface":
             self.logs_penalty_surface = True
-            if self.fires in self._fire_info:
-                self._fire_info[self.fires]["penalty"] = ev.surface
+            target = self._online_launch if self._online_launch is not None else self._fire_info.get(self.fires)
+            if target is not None:
+                target["penalty"] = ev.surface
                 if ev.lie_cost:
-                    self._fire_info[self.fires]["lie_cost"] = ev.lie_cost
+                    target["lie_cost"] = ev.lie_cost
         elif ev.kind == "gimmie":
             self.gimmies += 1
             # The ball's distance is logged the line before: how far the conceded putt was.
@@ -815,12 +860,16 @@ class GsproState:
             self.hole_outs += 1
             if self.fires in self._fire_info:
                 self._fire_info[self.fires]["holed"] = True
-            self._end_next = True
-            if self._unowned_fire is not None:
+            if self._remote_fire is not None:
+                pass   # another PC's player holed: no score line here says whose, nor ends a hole of ours
+            elif self._unowned_fire is not None:
+                self._end_next = True
                 self._unowned_outs += 1    # the shooter's score line, next, says whose ball dropped
-            elif self.active_player is not None:
-                self.hole_outs_by[self.active_player] = self.hole_outs_by.get(self.active_player, 0) + 1
-                self._mark_pick(self.active_player)
+            else:
+                self._end_next = True
+                if self.active_player is not None:
+                    self.hole_outs_by[self.active_player] = self.hole_outs_by.get(self.active_player, 0) + 1
+                    self._mark_pick(self.active_player)
         elif ev.kind == "team_copy":
             self.team_scores = True
             s, mate = self.selected, ev.player
@@ -841,6 +890,7 @@ class GsproState:
                     self._rest_by[mate] = dict(self._rest_by[s])
         elif ev.kind == "state":
             self._tdist_last = None
+            self._remote_fire = None   # (an online player's ball is long at rest by a score line here)
             if self._unowned_fire in self._fire_info:
                 # The shooter's score line follows the ball coming to rest: the rest time on 3.59,
                 # which logs no `Roll dist` line (3.1's, logged just before, is kept).
@@ -848,6 +898,26 @@ class GsproState:
             if self.mode == "range":
                 self._left_range_unlogged()
             self._apply_state(ev)
+
+    def _new_fire(self) -> dict:
+        """A shot GSPro played (its own "Shot Fired", or an online player's): counted, timed, and its info
+        begun. The last remote ball in play and any online launch still held are done with."""
+        self.shots_since_course += 1
+        self.live_shots_since_course += 1
+        self.fires += 1
+        self._material_since_fire = False
+        self._tdist_last = None
+        self._remote_fire = self._online_launch = None
+        self._fire_at[self.fires] = time.monotonic()
+        self._fire_info[self.fires] = info = {"player": None}
+        for old in [n for n in self._fire_at if n <= self.fires - 40]:
+            self._fire_at.pop(old, None)
+            self._fire_info.pop(old, None)
+        return info
+
+    def _landing_fire(self) -> int | None:
+        """The fire whose ball is in play: an online player's, else the local shot not yet credited."""
+        return self._remote_fire if self._remote_fire is not None else self._unowned_fire
 
     def _left_range_unlogged(self) -> None:
         """A score line on the range, which logs none (it has no holes): this is a course's first shot,
@@ -895,6 +965,7 @@ class GsproState:
         self.last_picked = set(self._picked)
         self.last_tee_concedes = set(self.tee_concedes)
         self.last_sgt = self.sgt
+        self.last_hcp_scoring = self.hcp_scoring
         self._reset_round()             # the next round, even on this same course, starts clean
         self.shots_since_course, self.first_hole, self.starts_late = 0, None, False
         self.live_shots_since_course = 0
@@ -907,6 +978,7 @@ class GsproState:
                   self._score_shift):
             d.clear()
         self._end_next = self._wrong_hole_next = False
+        self.hcp_scoring = False
         self.teammates.clear()
         self.selected = self.pick = None
         self.pick_screen_up = False
@@ -914,6 +986,7 @@ class GsproState:
         self._aim = None
         self._rest_by.clear()
         self._unowned_fire = self._unowned_wet = None
+        self._remote_fire = self._online_launch = None
         self._unowned_outs = 0
         self.active_player = self.current_hole = self.lie = self.to_pin = self.gimmie = None
         self.hole_outs = self.gimmies = 0
@@ -1186,12 +1259,55 @@ class GsproState:
         """Whether this GSPro logs the putting/regular mode at all (worth waiting a moment for)."""
         return any("putting" in i for i in self._fire_info.values())
 
-    def fire_of(self, base_fires: int, impact: float, slack: float = 3.0) -> int | None:
+    def fire_of(self, base_fires: int, impact: float, slack: float = 3.0, shot: float | None = None) -> int | None:
         """The "Shot Fired" number of the shot that hit at `impact`, or None if not logged yet.
         `base_fires` is `fires` at impact: the log may already hold this shot's "Shot Fired" (it fired
-        within `slack` seconds before impact) or not yet (it's the next one)."""
+        within `slack` seconds before impact) or not yet (it's the next one). Not an online player's fire
+        another shot was already found as (`claim_fire`; `shot`, this one's impact as claimed, if not
+        `impact`): it was the shot before's, fired just ahead of this swing, whose own is the next. Nor
+        any online player's for a swing this PC's monitor sent (`mark_local`), nor, for one it didn't
+        (GSPro's log's: maybe an online player's), a fire such a swing was found as. Nor, for one known as an
+        online player's (`mark_online`), any but an online player's fire no other shot was found as."""
+        shot = impact if shot is None else shot
         n = base_fires if self._fire_at.get(base_fires, float("-inf")) >= impact - slack else base_fires + 1
+        if n == base_fires and (self._claimed_remote(n, shot) or shot not in self._local_impacts
+                                and self._claimed_by_monitor(n, shot)):
+            n = base_fires + 1
+        if shot in self._local_impacts:
+            while self._fire_info.get(n, {}).get("remote"):
+                n += 1
+        elif shot in self._online_impacts:
+            while n in self._fire_info and (not self._fire_info[n].get("remote") or self._claimed_remote(n, shot)):
+                n += 1
         return n if n in self._fire_info else None
+
+    def mark_local(self, impact: float) -> None:
+        """The swing that hit at `impact` was this PC's (its launch monitor sent it): see `fire_of`."""
+        self._local_impacts[impact] = None
+        if len(self._local_impacts) > 64:
+            del self._local_impacts[next(iter(self._local_impacts))]
+
+    def mark_online(self, impact: float) -> None:
+        """The shot at `impact` is an online player's (read off GSPro's log as theirs): see `fire_of`."""
+        self._online_impacts[impact] = None
+        if len(self._online_impacts) > 64:
+            del self._online_impacts[next(iter(self._online_impacts))]
+
+    def claim_fire(self, n: int, impact: float) -> None:
+        """Shot fire `n` was found as the shot that hit at `impact` (see `fire_of`)."""
+        self._fire_claims[n] = (self._fire_at.get(n), impact)
+        if len(self._fire_claims) > 64:
+            del self._fire_claims[next(iter(self._fire_claims))]
+
+    def _claimed_by_monitor(self, n: int, impact: float) -> bool:
+        claim = self._fire_claims.get(n)
+        return claim is not None and claim[0] == self._fire_at.get(n) and claim[1] != impact \
+            and claim[1] in self._local_impacts
+
+    def _claimed_remote(self, n: int, impact: float) -> bool:
+        claim = self._fire_claims.get(n)
+        return bool(self._fire_info.get(n, {}).get("remote")) and claim is not None \
+            and claim[0] == self._fire_at.get(n) and claim[1] != impact
 
     def fire_info(self, n: int | None) -> dict:
         return self._fire_info.get(n, {}) if n is not None else {}
@@ -1292,6 +1408,14 @@ class GsproState:
         """Penalty strokes counted on this player's current hole."""
         p = self.active_player if player is None else player
         return self._penalties.get((p, self.hole_by.get(p, self.current_hole)), 0)
+
+    def remote_wet(self, since: float | None = None) -> bool | None:
+        """Whether an online player's ball in play went in the water (`since` as wet's); None when the
+        ball in play isn't an online player's."""
+        if self._remote_fire is None:
+            return None
+        at = self.fire_info(self._remote_fire).get("wet_at")
+        return at is not None and (since is None or at >= since)
 
     def wet(self, player: int | None = None, since: float | None = None) -> bool:
         """True when this player's most recent fired shot went in the water (from Hit_water), before
@@ -1403,6 +1527,7 @@ class GsproLogFollower:
         s = self.state
         s.mode, s.shots_since_course, s.first_hole = past.mode, past.shots_since_course, past.first_hole
         s.starts_late, s.own_range, s.sgt = past.starts_late, past.own_range, past.sgt
+        s.hcp_scoring = past.hcp_scoring   # (a round's handicap scoring, logged before the booth started)
         s.skill_test, s.custom_round, s._custom_pick = past.skill_test, past.custom_round, past._custom_pick
         # The course its Tee Off goes to, or the one a round being joined loaded (not just a selection: one
         # backed out of can stand until another course's load says otherwise), or a custom round's still

@@ -20,14 +20,15 @@ class RoundsMixin:
     def record_round(self, *, course, fmt, side, team, holes, stats, strokes, net_to_par, hole_number,
                      hole_pars=None, is_league: bool = True, complete: bool = True, players: list[str] | None = None,
                      is_tournament: bool = False, first_nine: tuple[int, int | None] | None = None,
-                     physics: dict | None = None, record: str | None = None) -> int:
+                     physics: dict | None = None, record: str | None = None, online: bool = False) -> int:
         """One side's round. A round quit early is recorded too (complete=0, holes_played short): its
         per-hole and per-try stats count, but it only counts as a round in the season totals once a
         full nine was played (see _COUNTS_AS_ROUND), and those totals are scored per nine holes.
         `first_nine` is (gross to par, net to par) over the first nine holes played, stored only for a
         part-played round so the season ranks the nine it finished rather than a prorated fraction.
         `physics`: GSPro's settings for the round from its log (green_firmness, fairway_firmness,
-        course_type, launch_monitor), whichever were logged."""
+        course_type, launch_monitor), whichever were logged. `online`: every player on the side played
+        on another PC (GSPro online), so its score is this PC's estimate from GSPro's log."""
         # Key per-hole maps by real hole number for cross-round per-hole stats; drop holes whose number
         # is unknown rather than falling back to the round sequence (which would collide with hole 1).
         scores_json = json.dumps({str(h): v for k, v in stats.scores.items() if (h := hole_number(k)) is not None})
@@ -43,8 +44,8 @@ class RoundsMixin:
                    net_to_par, fir_hit, fir_tries, gir_hit, gir_tries, scramble_hit, scramble_tries, sand_hit,
                    sand_tries, putts, putt_holes, penalties, longest_drive, scores, hole_pars, source, is_league,
                    complete, holes_played, nine_to_par, nine_net_to_par, players, is_tournament, green_firmness,
-                   fairway_firmness, course_type, launch_monitor, round_uuid)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   fairway_firmness, course_type, launch_monitor, round_uuid, online)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (self.session_id, time.time(), time.strftime("%Y-%m-%d"), self.course_name(course), fmt, side, team, holes,
              stats.gross if stats.holes_scored else None, stats.par or None, strokes, net_to_par,
              *stats.fir, *stats.gir, *stats.scramble, *stats.sand,
@@ -52,7 +53,7 @@ class RoundsMixin:
              scores_json, pars_json, stats.source, int(is_league), int(complete), stats.holes_scored,
              nine, nine_net, json.dumps(players) if players else None, int(is_tournament),
              *((physics or {}).get(k) for k in ("green_firmness", "fairway_firmness", "course_type", "launch_monitor")),
-             record if self.records.known(record) else None),
+             record if self.records.known(record) else None, int(online)),
         )
         if self.records.known(record):   # (its players' slots learn their side)
             for name in players or []:
@@ -120,13 +121,14 @@ class RoundsMixin:
     def record_player_round(self, *, player: str, course: str | None, fmt: str | None, stats,
                             hole_number, hole_pars=None, is_league: bool = True, complete: bool = True,
                             nine_to_par: int | None = None, is_tournament: bool = False,
-                            record: str | None = None) -> None:
+                            record: str | None = None, online: bool = False) -> None:
         """One individual player's round for per-player season stats: FIR/GIR/scrambling/sand-save
         counts, putts, and the per-hole scores and pars (keyed by real hole number, like record_round)
         for the scores-vs-par stats. Scrambling/sand and the hole-score stats are only meaningful in an
         individual-ball format; they're stored as computed and gated out for the shared-ball formats at
         query time by `fmt`. `nine_to_par` is gross to par over the first nine holes played, stored
-        only for a part-played round (see record_round)."""
+        only for a part-played round (see record_round). `online`: they played on another PC (GSPro
+        online), so these are estimates from GSPro's log."""
         scores_json = json.dumps({str(h): v for k, v in stats.scores.items() if (h := hole_number(k)) is not None})
         pars = {str(h): p for k, p in (hole_pars or {}).items() if (h := hole_number(k)) is not None and p}
         pars_json = json.dumps(pars) if pars else None
@@ -134,13 +136,14 @@ class RoundsMixin:
             """INSERT INTO player_rounds (session_id, ended_at, player, course, fmt, fir_hit, fir_tries,
                    gir_hit, gir_tries, scramble_hit, scramble_tries, sand_hit, sand_tries,
                    putts, putt_holes, scores, hole_pars, is_league, complete, holes_played, nine_to_par, is_tournament,
-                   round_uuid, slot_id)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   round_uuid, slot_id, online)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (self.session_id, time.time(), player, self.course_name(course), fmt,
              *stats.fir, *stats.gir, *stats.scramble, *stats.sand,
              stats.putts if stats.putt_holes else None, stats.putt_holes, scores_json, pars_json, int(is_league),
              int(complete), stats.holes_scored, None if complete else nine_to_par, int(is_tournament),
-             *((record, self.records.slot(record, player)) if self.records.known(record) else (None, None))),
+             *((record, self.records.slot(record, player)) if self.records.known(record) else (None, None)),
+             int(online)),
         )
         self.db.commit()
 

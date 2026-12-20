@@ -47,7 +47,7 @@ class ShotsMixin:
         gimme_yards: float | None = None, outcome: str | None = None, fmt: str | None = None,
         attributed: bool = True, is_league: bool = True, shared_ball: bool = False,
         is_tournament: bool = False, start: tuple | None = None, aim: tuple | None = None, handed: str | None = None,
-        tree_hits: int | None = None, record: str | None = None,
+        tree_hits: int | None = None, record: str | None = None, online: bool = False,
     ) -> int:
         record, slot = self.records.place(self.session_id, player, shot.timestamp, course, record)
         cur = self.db.execute(
@@ -58,9 +58,9 @@ class ShotsMixin:
                    tags, raw, to_pin_yards, finish_yards, gimme_yards, outcome, fmt, attributed, is_league,
                    shared_ball, club_path, angle_of_attack, face_to_target, dynamic_loft, face_impact_h,
                    face_impact_v, start_x, start_y, start_z, aim_map_x, aim_map_y, handed, tree_hits, is_tournament,
-                   record_uuid, slot_id)
+                   record_uuid, slot_id, online)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                       ?,?,?,?,?,?,?,?,?,?)""",
+                       ?,?,?,?,?,?,?,?,?,?,?)""",
             (self.session_id, shot.timestamp, player, course, hole, before.shot_number or after.shot_number, shot.club,
              int(shot.is_putt), shot.ball_speed, shot.vla, shot.hla, shot.total_spin, shot.spin_axis,
              shot.club_speed, shot.carry, shot.units, before.lie, before.slope_updown, before.slope_side,
@@ -71,7 +71,7 @@ class ShotsMixin:
              to_pin_yards, finish_yards, gimme_yards, outcome, fmt, int(attributed), int(is_league),
              int(shared_ball), *_club_values(shot), *_position_values(start, aim),
              (handed or before.handed or shot.handed or "").strip().upper() or None, tree_hits, int(is_tournament),
-             record, slot),
+             record, slot, int(online)),
         )
         self._unhole_if_played_on(cur.lastrowid, later=False)
         self._fill_previous_finish(cur.lastrowid)

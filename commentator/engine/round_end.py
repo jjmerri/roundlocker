@@ -32,9 +32,18 @@ class RoundEndMixin:
             return
         if not r.apply_scorecard(event.card):
             log.info("Scorecard didn't match the round's players (%s): rows %s", list(r.roster), list(event.card.scores))
+            if event.card.hcp:
+                try:   # (handicap scoring seen on it all the same: scores had from net scores to par went)
+                    self._settle_online_concedes(r)
+                except Exception:
+                    log.exception("Online players' gimmes couldn't be settled from the scorecard")
             return
         if self._admit_from_card(r, event.card):
             r.apply_scorecard(event.card)
+        try:
+            self._settle_online_concedes(r)
+        except Exception:
+            log.exception("Online players' gimmes couldn't be settled from the scorecard")
         log.info("Round %s scorecard: %s", r.id, {g: dict(sorted(v.items())) for g, v in r.card_scores.items()})
         self._squabbit_kick()
         await self._after_hole_scores(r)
@@ -94,12 +103,48 @@ class RoundEndMixin:
         incomplete, with net to par over just the holes played."""
         self._note_tournament(r)
         self._apply_log_corrections()
+        local: set[str] = set()
+        online: set[str] = set()
+        online_names: set[str] = set()
+        try:   # online players' inferred scores and conceded putts, against who's this PC's player at the end
+            self._settle_online_concedes(r)
+            local = self._local_gspro(r)
+            online_names = self._online_players(r)
+            online = {self._online_gspro(r, p) or p for p in online_names}
+        except Exception:
+            log.exception("Round %s: settling online players' scores", r.id)
         if not complete:
             # A side with no score on any hole (a misread name that became a phantom player) can't
-            # say whether the current hole was finished; only the sides actually playing count.
-            playing = [s for s in r.sides if r.plays(s, r.seq)
-                       and any(r.card_score(s, q) is not None for q in range(1, r.seq + 1))]
-            done = bool(playing) and all(r.card_score(side, r.seq) is not None for side in playing)
+            # say whether the current hole was finished; only the sides actually playing count. Online
+            # players' inferred scores never count, and nor, with handicap scoring, does the card's Gross row
+            # of a side with none of this PC's players (unread before): the cutoff's what it was without them.
+            unread = lambda s: bool(r.hcp_scoring and local and not set(s.gspro) & local)
+            scored = lambda s: any(r.card_score(s, q, online=False) is not None for q in range(1, r.seq + 1))
+            playing = [s for s in r.sides if r.plays(s, r.seq) and not unread(s) and scored(s)]
+            finished = lambda sides: bool(sides) and all(r.card_score(s, r.seq, online=False) is not None
+                                                         for s in sides)
+            done = finished(playing)
+            # What it'd have been with the Gross rows (read as they might have been before, close enough to
+            # their names) counting: past that, anyone not through the hole stops before it.
+            was = finished([s for s in r.sides if r.plays(s, r.seq) and scored(s)])
+            gs = lambda x: self._online_gspro(r, x.player) or x.player
+            on = [x for x in self.state.shots if x.round_id == r.id and x.hole_seq == r.seq and x.player
+                  and not x.mulligan and not x.online and gs(x) in local]
+            out = lambda s: r.card_score(s, r.seq) is not None or any(
+                x.outcome in ("holed", "conceded") for x in on if gs(x) in s.gspro)
+            # Only online players still on it: this PC's players' finishing it is enough (an online friend's
+            # card row read a hole behind mustn't cut their holes).
+            if not done and online and all(set(s.gspro) <= online for s in playing if r.card_score(s, r.seq) is None):
+                done = finished([s for s in playing if set(s.gspro) & local])
+            if not done and r.hcp_scoring and local:
+                # A remote Gross row's card score on it finishes it only if every one of this PC's players
+                # who played it, or has a score before it, is scored or holed out.
+                done = bool(on) and any(r.card_score(s, r.seq, online=False) is not None for s in r.sides if unread(s)) \
+                    and all(out(s) for s in r.sides if any(gs(x) in s.gspro for x in on)
+                            or (set(s.gspro) & local and s in playing))
+            if done:   # the others who hadn't finished it (no score of theirs to count them by) stop before it
+                rest = (lambda s: set(s.gspro) <= online or unread(s)) if was else (lambda s: True)
+                r.cut_short = {g for s in r.sides if r.plays(s, r.seq) and not out(s) and rest(s) for g in s.gspro}
             r.stats_through = max(0, r.seq if done else r.seq - 1)
             if not r.stats_through:
                 log.info("Round %s quit before a hole was finished: nothing to record", r.id)
@@ -133,7 +178,7 @@ class RoundEndMixin:
                                         hole_number=r.hole_number, hole_pars=r.par, is_league=r.is_league,
                                         is_tournament=r.is_tournament, complete=whole[side.key],
                                         first_nine=r.first_nine(st, None if r.gross_side(side) else r.hole_strokes_for(side)), physics=r.physics,
-                                        record=r.uuid)
+                                        record=r.uuid, online=bool(side.gspro) and set(side.gspro) <= online)
                 stored.append(row)
         r.stored_rows = stored
         if complete:
@@ -156,7 +201,7 @@ class RoundEndMixin:
                                                is_tournament=r.is_tournament,
                                                complete=complete and pst.holes_scored >= r.holes,
                                                nine_to_par=nine[0] if nine else None,
-                                               record=r.uuid)
+                                               record=r.uuid, online=name in online_names)
         self.store.round_players(r.uuid, dict(r.roster), r.slot_names)   # its players and seats as they ended
         self.store.end_round(r.uuid, complete=complete)
         self._refresh_own_handicaps()

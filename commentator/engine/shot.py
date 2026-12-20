@@ -205,6 +205,14 @@ class ShotMixin:
         from_buffer = False
         held = event.impact_state
         impact_snap, fires0, setups0, lies0 = held[0] if held else self._impact_state()
+        if event.online and not held and event.received_at is not None and event.received_fires is not None:
+            # (the sniffer's online feed's, read off GSPro's log as theirs: its fire is looked for from
+            # when it came, not from when it was handled, which may be after a queue's wait)
+            impact, fires0 = event.received_at, event.received_fires
+        if event.online:   # (no fire of this PC's is its)
+            self.gspro.mark_online(impact)
+        if event.from_monitor:   # (this PC's swing: no online player's fire is its)
+            self.gspro.mark_local(impact)
         # The reaction runs in the background and may finish after the hole has changed; pin the
         # hole and par to this shot so a late reaction still talks about the right hole.
         shot_hole, shot_par, shot_round, round_hole = held[1:] if held else self._impact_hole()
@@ -222,7 +230,7 @@ class ShotMixin:
         if self._practice:
             log.info("Practice-mode shot ignored (club %s, carry %.1f)", event.shot.club, event.shot.carry or 0)
             return
-        if not held and not await self._gspro_played(fires0, impact):
+        if not held and not event.online and not await self._gspro_played(fires0, impact):
             log.info("Shot ignored: GSPro never played it (struck in the menus or while a course loads; "
                      "club %s, ball %.1f mph, carry %.1f)", event.shot.club, event.shot.ball_speed or 0,
                      event.shot.carry or 0)
@@ -343,17 +351,27 @@ class ShotMixin:
             self._use_setup_lie(before, tag)
         else:
             shown = bool(before.player_text)
+        # Online play: another PC's player's shot. GSPro's log here has no score line of theirs to read
+        # per-player truth from (their slot isn't this PC's), nor its round file their stroke.
+        if event.from_monitor:   # (this PC's own swing: its fire is claimed when logged, never waited on)
+            remote = False
+            self._claim_later(fires0, impact)
+        else:
+            remote = await self._remote_known(fires0, impact) or event.online
         player = self._player(before.player_text, event.player_hint)
         name_source = ("screen" if shown else "address frame" if from_buffer else "setup read") if player else "none yet"
-        if not player and (player := self._solo_name()):
+        if not player and not remote and (player := self._solo_name()):
             name_source = "the round's only player"
-        log.info("%s player %s (%s)", tag, player or "unknown", name_source)
-        self._add_rehit_penalty(before, player)   # (the wet shot may have been recorded only after the setup)
-        self._snap_added_penalty(impact_snap, before, player)
-        self._count_added_penalty(before, player, tag)
-        if use_screen and before.shot_number is None:
-            self._number_from_log(before, player, impact_snap, tag)
-        shot_one = self._misread_shot_one(before, player, impact_snap, lies0, shot_hole, tag) if use_screen else None
+        log.info("%s player %s (%s)%s", tag, player or "unknown", name_source,
+                 ", an online player's shot" if remote else "")
+        shot_one = None
+        if not remote:   # (GSPro's log's numbers and penalties are this PC's players')
+            self._add_rehit_penalty(before, player)   # (the wet shot may have been recorded only after the setup)
+            self._snap_added_penalty(impact_snap, before, player)
+            self._count_added_penalty(before, player, tag)
+            if use_screen and before.shot_number is None:
+                self._number_from_log(before, player, impact_snap, tag)
+            shot_one = self._misread_shot_one(before, player, impact_snap, lies0, shot_hole, tag) if use_screen else None
         # GSPro's own club box beats guessing the club from loft.
         before.club = deck_club(before.club, before.shot_number, before.lie)
         if before.club:
@@ -457,9 +475,10 @@ class ShotMixin:
                      time.monotonic() - impact, text)
 
         await self._read_putter(shot, fires0, impact, tag)
+        remote = remote or self._remote_shot(fires0, impact)
         # GSPro's log says a full shot ended the hole (holed, or stopped inside the gimme circle) a second
         # or two after the ball stops.
-        end_idx = self._gspro_idx(player) if self._log_truth and not shot.is_putt else None
+        end_idx = self._gspro_idx(player) if self._log_truth and not shot.is_putt and not remote else None
 
         def hole_over() -> bool:
             return end_idx is not None and (
@@ -476,7 +495,7 @@ class ShotMixin:
             after, landed, file_track, file_timing = await self._wait_for_file(
                 before, tag, shot.is_putt, player=player, ball_speed=shot.ball_speed,
                 impact=impact, unit=unit, seq=my_seq, since=file_since, known=event.round_shot_id,
-                shot_round=shot_round)
+                shot_round=shot_round, fires0=fires0, online=remote)
         else:   # a replay's shot, its resting read with it; or LastShot's
             after, landed = Hud(), event.hud_hint is not None
         if use_screen:
@@ -497,7 +516,8 @@ class ShotMixin:
             before, file_ours = screen_before, False   # the round that may adopt it isn't GSPro's: the screen's count
         # (the screen's tiles, offline and raw carry, are read at the next setup: _apply_late_tiles)
         shown_before = self._shown_tiles
-        if not held and self._fire_log_followed() and not await self._gspro_fired(fires0, impact, event):
+        # (one the sniffer's online feed read off GSPro's log as played: no phantom, whatever the follower's at)
+        if not held and not event.online and self._fire_log_followed() and not await self._gspro_fired(fires0, impact, event):
             log.warning("%s dropped: GSPro never played it (no \"Shot Fired\" in its log; club %s, ball %.1f mph, "
                         "carry %.1f): not recorded or called", tag, shot.club, shot.ball_speed or 0, shot.carry or 0)
             return
@@ -545,6 +565,12 @@ class ShotMixin:
         # A team format where GSPro copies balls between teammates: the next stroke may be a partner's
         # ball, unless GSPro dropped none of this player's balls in between (their own was picked).
         # (never for a lone player in a scramble: nobody else's ball can be theirs)
+        remote = remote or self._remote_shot(fires0, impact)   # (its log line may have come since)
+        if remote and name_source == "the round's only player":
+            # Named only for being the one player this PC has, before the log said it's another PC's.
+            player = self._player(hud.player_text, event.player_hint)
+            log.info("%s an online player's shot: not %s's (%s)", tag, self._solo_name(), player or "unknown")
+
         def shares() -> bool:
             return not (shot_round and shot_round.solo(shot_round.side_for(player))) and bool(
                 shot_round and (shot_round.format == "scramble" or shot_round.no_scramble) or self.gspro.team_scores)
@@ -552,7 +578,7 @@ class ShotMixin:
         unnamed = not player or player == "unknown" or self._anonymous(player)
         if not player or player == "unknown":
             self._keep_report_frame("no-player", shot=before.shot_number, hud_text=hud.player_text)
-        carry_idx = None if unnamed else self._gspro_idx(player)
+        carry_idx = None if unnamed or remote else self._gspro_idx(player)
         dropped = None if carry_idx is None else impact_snap[7].get(carry_idx, 0)
         check_vla = shot.vla   # (the monitor's, before any club's fields are filtered)
         if flight_task:
@@ -560,7 +586,7 @@ class ShotMixin:
                 await flight_task  # bounded by the flight deadline; keeps the call ahead of the reaction
             except Exception:   # a failed call mustn't cost the shot its record
                 log.warning("%s mid-flight call failed", tag, exc_info=True)
-        if file_track is None and not ocr and self._round_watch is not None and not shot.is_putt:
+        if file_track is None and not ocr and self._round_watch is not None and not shot.is_putt and not remote:
             # (no follow: a shot fed in flight may have come to rest in GSPro's file since)
             file_track = self._file_track_of(player, shot.ball_speed, file_since, claim=my_seq,
                                              known=event.round_shot_id)
@@ -634,7 +660,7 @@ class ShotMixin:
         if tee_drive and season.get("avg_drive"):
             season_facts.append(f"{player}'s average drive in earlier weeks: {season['avg_drive']:.0f} yards.")
         drive_facts, drive_bump = list(season_facts), score - score_before_drive   # (all of them, so far)
-        idx = self._gspro_idx(player)
+        idx = None if remote else self._gspro_idx(player)
         # No live "closest approach of the season" callout: a full shot's finishing distance isn't in
         # the log until its NEXT shot, so it can't be known at impact. The finish is recorded later
         # (_resolve_pending_finish) for the proximity stats.
@@ -683,7 +709,8 @@ class ShotMixin:
         deck_from = shot.club
         if not retee and (club := deck_club(shot.club, before.shot_number, before.lie)) != shot.club:
             shot = replace(shot, club=club)   # off the deck (from the feed's club, or a stale "tee" read)
-        if not shot.is_putt and "in_water" not in tags and self._shot_wet(player, since=impact):
+        if (not shot.is_putt or info.get("remote")) and "in_water" not in tags \
+                and self._shot_wet(player, since=impact, fire=fire):   # (an online player's putt: its own fire's)
             tags = [*tags, "in_water"]   # the GSPro log saw the splash: the wrap can say where it went
         if file_track is not None:   # a penalty or drop GSPro wrote since it was taken
             file_track = self._file_track_of(player, None, impact, file_track.shot_id) or file_track
@@ -766,7 +793,7 @@ class ShotMixin:
             player or "unknown", shot, shot_hole, hud, tags,
             round_id=r.id if r else None, hole_seq=round_hole, par=shot_par,
             lie_before=before.lie, shot_number=before.shot_number, to_pin_before=before.to_pin,
-            carry_game=carry_game, impact_seq=my_seq, impact_at=file_since,
+            carry_game=carry_game, impact_seq=my_seq, impact_at=file_since, online=remote,
         )
         if idx is not None and (log_hole := impact_snap[1].get(idx)) is not None \
                 and not self._log_hole_finished(idx, log_hole, impact_snap):
@@ -837,6 +864,7 @@ class ShotMixin:
             start=self.gspro.fire_info(fire).get("start"), aim=self.gspro.fire_info(fire).get("aim"),
             handed=before.handed or shot.handed or self.handed.get(player or ""), tree_hits=tree_hits or None,
             record=r.uuid if r is not None else None,   # (its round's, even one ended or replaced since impact)
+            online=remote,
         )
         rec.shot_id = shot_id
         self._shots_unrecorded.pop(id(event), None)
@@ -930,7 +958,7 @@ class ShotMixin:
             self._fire_rows[fire] = (shot_id, rec, idx, impact_snap[1].get(idx) if idx is not None else None)
             self._row_source[fire] = name_source
             self._adopt_late_shot(fire)
-            if r is not None and self._log_truth:
+            if r is not None and self._log_truth and not remote:   # (no score line will name an online player)
                 self._owners_due.add(fire)
             self._forget_fires(fire - 60)
             if not self.gspro.fire_info(fire).get("start"):
@@ -1001,6 +1029,21 @@ class ShotMixin:
                 if holed:
                     score = holed_putt_score(score, before, tags, c.interest_threshold, c.big_moment_threshold,
                                              putt_to_par(before.shot_number, shot_par))
+            elif remote:
+                # An online player's putt: GSPro's log has its ball drop (a "Hole out" on its own fire, in
+                # by its rest, waited for), but no score line or round-file stroke of theirs to say more.
+                if fire is not None and self.gspro.fire_info(fire).get("holed") \
+                        and self._record_result(shot_id, "holed", tag, putt=True, rec=rec) is not False:
+                    outcome, holed, log_drop = "holed", True, True
+                    log.info("%s putt outcome from GSPro's log (an online player's): holed", tag)
+                    score = holed_putt_score(score, before, tags, c.interest_threshold, c.big_moment_threshold,
+                                             putt_to_par(before.shot_number, shot_par))
+                else:
+                    if self.screen is not None and ocr:   # (the banner's a hint only: no outcome from it)
+                        self.last_hole_result = await self._hole_result(c.hole_result_window_seconds)
+                        holed = True if self.last_hole_result else None
+                    if fire is not None and shot_id is not None:   # (its rest not seen: it may drop yet)
+                        self._bg(self._remote_holed(shot_id, fire, tag, rec, True))
             elif idx is not None:
                 # Log-truth: resolve from the log, no banner wait. Holed/conceded fire the instant the
                 # log shows them; a miss the instant the stroke count advances (the ball settled and the
@@ -1123,6 +1166,16 @@ class ShotMixin:
                 if settled is not None and (roll_yards is None or settled > roll_yards):
                     roll_yards = settled
 
+        elif not shot.is_putt and remote:
+            # A chip-in: all GSPro's log has of how an online player's shot ended (by its rest, waited for).
+            if fire is not None and self.gspro.fire_info(fire).get("holed") \
+                    and self._record_result(shot_id, "holed", tag, putt=False, rec=rec) is not False:
+                full_result = "holed"
+                log.info("%s full shot holed out (GSPro log, an online player's, %.1fs after impact)", tag,
+                         time.monotonic() - impact)
+                score = max(score, c.big_moment_threshold)
+            elif fire is not None and shot_id is not None:
+                self._bg(self._remote_holed(shot_id, fire, tag, rec, False))
         elif not shot.is_putt and file_track is None and not (idx is not None and self._log_truth) \
                 and self._file_live():
             # No log slot, and the ball not yet at rest in GSPro's round file (fed in flight with no screen,
@@ -1294,7 +1347,7 @@ class ShotMixin:
                                      or bool(self.gspro.fire_info(fire).get("penalty_strokes"))
                                      or (self.gspro.wet(slot, since=impact) if (slot := credited_slot if credited_slot
                                          is not None else self.gspro.fire_info(fire).get("player")) is not None
-                                         else self._shot_wet(player, since=impact))   # (the splash, before its count)
+                                         else self._shot_wet(player, since=impact, fire=fire))   # (the splash, before its count)
                                      or (ft := file_now()) is not None and bool(ft.penalty)
                                      or canned.lie(rest_lie()) in ("water", "out of bounds"))
 
@@ -1337,7 +1390,7 @@ class ShotMixin:
                         and not _lie_agrees(hud.lie, t.lie_after))
                     or not shot.is_putt and not read_logged and not set(tags) & canned.PENALTY_TAGS
                     and bool(self.gspro.fire_info(penalty_fire).get("penalty_strokes"))   # (logged late: its call unmade,
-                    and not self._shot_wet(player, since=impact)   # but a splash's: the water's call is it)
+                    and not self._shot_wet(player, since=impact, fire=fire)   # but a splash's: the water's call is it)
                     or not _lie_agrees(before.lie, rec.lie_before)
                     or rec.synced and not shot.is_putt and not set(tags) & canned.PENALTY_TAGS   # (the HUD's is the drop's)
                     and not _lie_agrees(hud.lie, rec.rest_lie))
@@ -1348,7 +1401,7 @@ class ShotMixin:
         # (and over the live reaction): the splash IS the call. OB still has no such signal, so it's
         # told reliably on the RE-TEE instead (_penalty_facts_from_truth feeds the next pre-shot).
         # This is the fallback for a shot not yet seen wet at the early (pre-follow) check.
-        if c.pre_reactions and not shot.is_putt and shot_plan and self._shot_wet(player, since=impact) \
+        if c.pre_reactions and not shot.is_putt and shot_plan and self._shot_wet(player, since=impact, fire=fire) \
                 and shot_plan.reactions.get("water") and time.monotonic() - shot_plan_made_at < 180 \
                 and shot_plan.player in (None, player) and not (shot_plan.canned and reconciled()) \
                 and not _canned_stale(shot_plan, before, canned_par, False):   # (the par reconciled() may fill)
@@ -1406,7 +1459,7 @@ class ShotMixin:
             or shot.is_putt and (outcome not in ("holed", "missed", "conceded") or putt_picked or putt_penalty())
             or not shot.is_putt and file_picked()
             or not shot.is_putt and bool(set(tags) & canned.PENALTY_TAGS)   # (where it's replayed from isn't a lie)
-            or not shot.is_putt and self._shot_wet(player, since=impact)   # (a splash since: the water's call, below)
+            or not shot.is_putt and self._shot_wet(player, since=impact, fire=fire)   # (a splash since: the water's call, below)
             or not shot.is_putt and canned.lie(hud.lie) == "waste"   # (the pack's sand line isn't a waste area's)
             or not shot.is_putt and canned.lie(rest_lie()) == "green" and (ft := file_now()) is not None
             and ft.finish_yards is not None and ft.finish_yards > WRONG_GREEN_YARDS   # (another hole's green)
@@ -1471,7 +1524,7 @@ class ShotMixin:
                 and t != "first_shot_of_night" and not (t.startswith("longest_") and t.endswith("_tonight"))]
             if not shot.is_putt and "in_water" not in cell_tags and (
                     (rest_lie() or "").lower().strip() == "water" or (ft := file_now()) is not None and ft.penalty_kind == "water"
-                    or self._shot_wet(player, since=impact)):
+                    or self._shot_wet(player, since=impact, fire=fire)):
                 cell_tags = [*cell_tags, "in_water"]   # (GSPro's word for it, where the log's splash wasn't seen)
             # (which putt on the hole: the player's own ball's, every stroke before it on record; one from
             # the green, as the card counts them, not a putter from the fringe)

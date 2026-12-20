@@ -1539,6 +1539,9 @@ def test_hud_parsers_on_real_ocr_output():
     assert parse_player_box(["Mixtape_Golf", "E", "Shot 1", "359.1 YDS", "5.0YDS"])["score_to_par"] == "E"
     # On the tee the score is bare, not bracketed: "+4" was read as no score at all.
     assert parse_player_box(["Drew", "+4", "Shot 1", "504.7 YDS", "OFT 4"])["score_to_par"] == "+4"
+    # A skins game adds the skins won to it.
+    assert parse_player_box(["Tacobill", "+2/5", "Shot 1", "380 YDS", "OFT 4"])["score_to_par"] == "+2"
+    assert parse_player_box(["Tacobill", "3rd (-1/2)", "Shot 3", "10 FT 8"])["score_to_par"] == "-1"
     assert parse_player_box(["Dan -1", "Shot 1", "300.6 YDS", "5.0 YDS"])["score_to_par"] == "-1"
     assert parse_player_box(["Mixtape_Golf", "3rd (E)", "Shot 3", "10 FT 8", "OFT O"])["to_pin"] == "10 feet 8 inches"
     assert parse_player_box(["MyGolfQuest", "2nd (E)", "Shot 2", "98.2 m", "50"])["to_pin"] == "98.2 metres"
@@ -2742,6 +2745,320 @@ async def test_the_ball_at_rest_is_gspros_round_files_with_no_screen_follow(tmp_
     assert timing["file"] - impact < 0.7
 
 
+_last_tick = [0.0]
+
+
+def _tick() -> float:
+    """time.monotonic(), never the same twice: the engine tells swings apart by their impact times, and
+    Windows' clock can give two taken a moment apart the same one (it moves in ~16 ms steps)."""
+    _last_tick[0] = max(time.monotonic(), _last_tick[0] + 0.001)
+    return _last_tick[0]
+
+
+async def test_an_online_players_shot_waits_for_its_rest_in_gspros_log_not_its_round_file(tmp_path):
+    # Online play: GSPro's round file here has only this PC's players' strokes, so a friend's shot (an
+    # "Online Generic Shot" in its log) has no stroke there to wait for.
+    from commentator.sources.gspro_log import parse_events
+    path = tmp_path / "currentRound.dat"
+    e, reads = _file_engine(tmp_path, [])
+    impact = time.monotonic()
+    # A local stroke of the same speed, unclaimed, is no stroke of theirs to take.
+    path.write_text(json.dumps([_round_entry(1, 135.4, name="Dan", hole=0)]))
+    await e._refresh_round_file()
+    for ev in parse_events("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
+                           "LaunchExt - Regular Mode\nOnline Generic Shot - updating shot in progress\n"):
+        e.gspro.apply(ev)
+    wait = asyncio.create_task(e._wait_for_file(
+        Hud(shot_number=2, lie="fairway"), "[t]", False,
+        player=None, ball_speed=135.4, impact=impact, unit="yards", fires0=0))
+    await asyncio.sleep(0.3)
+    assert not wait.done()   # (the ball's at rest once every PC has it: GSPro's turn goes on)
+    for ev in parse_events("Turn OFF waiting for players message\n"):
+        e.gspro.apply(ev)
+    after, landed, track, _ = await asyncio.wait_for(wait, 1.0)
+    assert track is None and not landed and after == Hud() and e.gspro.fire_info(1)["rest_at"] >= impact
+
+
+async def test_an_online_players_putt_waits_for_its_rest_in_gspros_log_with_no_round_file_watch(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._round_watch = None
+    impact = time.monotonic()
+    for ev in parse_events("LaunchExt Vars: sp 2.97, el 0, az 0.75, ts 0, sa 0, cy 0, id 1\nLaunchExt - Putting Mode\n"
+                           "Online Generic Shot - updating shot in progress\n"):
+        e.gspro.apply(ev)
+    before = Hud(shot_number=3, lie="green")
+    wait = asyncio.create_task(e._wait_for_file(before, "[t]", True, player=None, ball_speed=2.97,
+                                                impact=impact, unit="yards", fires0=0))
+    await asyncio.sleep(0.3)
+    assert not wait.done()
+    for ev in parse_events("Hole out !!! \nTurn OFF waiting for players message\n"):
+        e.gspro.apply(ev)
+    assert await asyncio.wait_for(wait, 1.0) == (before, False, None, {})
+    assert e.gspro.fire_info(1)["holed"]
+
+
+def test_an_online_players_splash_stays_their_shots_once_a_local_score_line_follows(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    impact = time.monotonic()
+    for ev in parse_events("LaunchExt Vars: sp 87.32, el 26.28, az 0.57, ts 6524.92, sa 3.74, cy 0, id 1\n"
+                           "Online Generic Shot - updating shot in progress\nHit_water\n"
+                           "Turn OFF waiting for players message\n"
+                           "ActivePlayer: 0  currentHole: 1  strokes: 1  Previous Score: 1\n"):
+        e.gspro.apply(ev)
+    assert e._shot_wet(None, since=impact, fire=1)
+    # Its splash logged before the booth took its impact (a short shot, held by the feed): still its own.
+    assert e._shot_wet(None, since=time.monotonic() + 1, fire=1)
+
+
+async def test_a_shot_is_known_for_an_online_players_once_its_marker_follows_its_launch(tmp_path):
+    # The log's shot feed sends a shot off its Vars line; an online player's marker line comes after it.
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._fire_log_followed = lambda: True
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    impact = time.monotonic()
+    log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\nLaunchExt - Regular Mode\n")
+    known = asyncio.create_task(e._remote_known(0, impact))
+    await asyncio.sleep(0.2)
+    log("Online Generic Shot - updating shot in progress\n")
+    assert await asyncio.wait_for(known, 2.0)
+    # A local shot's "Shot Fired" is in before its launch: nothing to wait for.
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
+    started = time.monotonic()
+    assert not await e._remote_known(e.gspro.fires, time.monotonic()) and time.monotonic() - started < 0.1
+
+
+async def test_a_local_swing_just_after_an_online_players_fire_isnt_taken_for_theirs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from commentator.engine import round_detect
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._fire_log_followed = lambda: True
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
+        "Online Generic Shot - updating shot in progress\n")
+    theirs = _tick()
+    assert await e._remote_known(0, theirs)
+    fires = e.gspro.fires
+    # Theirs, queued behind other events (looked for from when it arrived), is still played.
+    queued = SimpleNamespace(received_at=theirs + 0.5, received_fires=fires)
+    assert await e._gspro_fired(0, theirs, queued)
+    # A phantom swing (GSPro never plays it) within the fire's slack isn't vouched for by it.
+    monkeypatch.setattr(round_detect, "UNPLAYED_SHOT_WAIT_SECONDS", 0.3)
+    assert not await e._gspro_fired(fires, _tick())
+    # This PC's swing within the fire's slack, sent before the follower has its "Shot Fired".
+    impact = _tick()
+    monkeypatch.setattr(round_detect, "UNPLAYED_SHOT_WAIT_SECONDS", 5.0)
+    known = asyncio.create_task(e._remote_known(fires, impact))
+    await asyncio.sleep(0.2)
+    assert not known.done() and e.gspro.fire_of(fires, impact) is None   # (nor its mode, its aim...: theirs)
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
+    assert not await asyncio.wait_for(known, 2.0)
+    assert e.gspro.fire_of(fires, impact) == fires + 1 and await e._gspro_fired(fires, impact)
+
+
+async def test_this_pcs_monitor_swing_is_never_taken_for_an_online_players_fire(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._fire_log_followed = lambda: True
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
+        "Online Generic Shot - updating shot in progress\n")
+    fires, impact = e.gspro.fires, time.monotonic()   # theirs, not yet handled (held by the feed)
+    e.gspro.mark_local(impact)                       # GSPconnect sent this swing within its slack
+    known = asyncio.create_task(e._remote_known(fires, impact))
+    await asyncio.sleep(0.2)
+    assert not known.done() and e.gspro.fire_of(fires, impact) is None
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
+    assert not await asyncio.wait_for(known, 2.0) and e.gspro.fire_of(fires, impact) == fires + 1
+    assert await e._remote_known(0, impact - 0.5)    # theirs, handled now, is still theirs
+
+
+async def test_a_swing_this_pcs_monitor_sent_is_marked_as_this_pcs(tmp_path, monkeypatch):
+    from commentator.models import Shot, ShotEvent
+    cfg = Config(log_dir=str(tmp_path))
+    engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=ReplaySource("data/flight_test.jsonl"),
+                    live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=SpeechQueue(cfg, ConsoleTTS()),
+                    rng=random.Random(0))
+    marked = []
+
+    class Stop(Exception):
+        pass
+
+    def mark(impact):
+        marked.append(impact)
+        raise Stop
+    monkeypatch.setattr(engine.gspro, "mark_local", mark)
+    with pytest.raises(Stop):
+        await engine.handle_shot(ShotEvent(shot=Shot(ball_speed=120.0), impact_at=5.0, from_monitor=True))
+    assert marked == [5.0]
+
+
+async def test_this_pcs_monitor_swing_isnt_held_for_gspros_log_but_still_claims_its_fire(tmp_path, monkeypatch):
+    from commentator.models import Shot, ShotEvent
+    cfg = Config(log_dir=str(tmp_path))
+    engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=ReplaySource("data/flight_test.jsonl"),
+                    live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=SpeechQueue(cfg, ConsoleTTS()),
+                    rng=random.Random(0))
+    logged, claimed = asyncio.Event(), []
+
+    async def known(fires0, impact):   # (GSPro's log not caught up yet)
+        await logged.wait()
+        claimed.append(impact)
+        return False
+
+    class Stop(Exception):
+        pass
+
+    def player(*a):
+        raise Stop
+    monkeypatch.setattr(engine, "_remote_known", known)
+    monkeypatch.setattr(engine, "_player", player)
+    with pytest.raises(Stop):
+        await asyncio.wait_for(engine.handle_shot(ShotEvent(shot=Shot(ball_speed=120.0), impact_at=5.0,
+                                                            from_monitor=True)), 1.0)
+    logged.set()
+    await asyncio.sleep(0.05)
+    assert claimed == [5.0]
+
+
+async def test_a_shot_the_sniffers_online_feed_read_as_theirs_is_theirs_whenever_its_handled(tmp_path, monkeypatch):
+    from commentator.engine import shot as shot_mod
+    from commentator.models import Shot, ShotEvent
+    cfg = Config(log_dir=str(tmp_path))
+    engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=ReplaySource("data/flight_test.jsonl"),
+                    live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=SpeechQueue(cfg, ConsoleTTS()),
+                    rng=random.Random(0))
+    looked = []
+
+    async def known(fires0, impact):   # (its fire, looked for from a queue's wait later, not found)
+        looked.append((fires0, impact))
+        return False
+
+    class Local(Exception):
+        pass
+
+    class Remote(Exception):
+        pass
+
+    def local(*a, **k):
+        raise Local
+
+    def remote(*a, **k):
+        raise Remote
+    monkeypatch.setattr(engine, "_remote_known", known)
+    monkeypatch.setattr(engine, "_player", lambda *a: "Bsizzle")
+    monkeypatch.setattr(engine, "_add_rehit_penalty", local)
+    monkeypatch.setattr(shot_mod, "deck_club", remote)
+    ev = ShotEvent(shot=Shot(ball_speed=135.0), online=True)
+    ev.received_at, ev.received_fires = 7.0, 3
+    with pytest.raises(Remote):
+        await asyncio.wait_for(engine.handle_shot(ev), 1.0)
+    assert looked == [(3, 7.0)] and list(engine.gspro._online_impacts) == [7.0]
+    with pytest.raises(Local):   # (the log feed's, unflagged: as before)
+        await asyncio.wait_for(engine.handle_shot(ShotEvent(shot=Shot(ball_speed=135.0))), 1.0)
+    # Past that: its rest is waited for in GSPro's log as theirs, never this PC's round file, and it's
+    # no phantom swing for GSPro's log not having its fire yet.
+    monkeypatch.undo()
+    monkeypatch.setattr(engine, "_remote_known", known)
+    monkeypatch.setattr(engine, "_player", lambda *a: "Bsizzle")
+    monkeypatch.setattr(engine, "_fire_log_followed", lambda: True)
+    waits = []
+
+    async def wait_for_file(*a, **k):
+        waits.append(k["online"])
+        return Hud(), False, None, {}
+
+    async def fired(*a, **k):
+        raise Local
+    monkeypatch.setattr(engine, "_wait_for_file", wait_for_file)
+    monkeypatch.setattr(engine, "_gspro_fired", fired)
+    class Past(BaseException):   # (past the phantom check: not an Exception, which the health count logs)
+        pass
+
+    def health(*a, **k):
+        raise Past
+    monkeypatch.setattr(engine, "_health_shot", health)
+    with pytest.raises(Past):
+        await asyncio.wait_for(engine.handle_shot(ev), 1.0)
+    assert waits == [True]
+    with pytest.raises(Local):   # (unflagged: GSPro's log is still asked whether it played it)
+        await asyncio.wait_for(engine.handle_shot(ShotEvent(shot=Shot(ball_speed=135.0))), 1.0)
+
+
+async def test_an_online_players_shot_isnt_taken_for_this_pcs_monitor_swings_fire(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    e._fire_log_followed = lambda: True
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n")
+    mine = _tick()
+    e.gspro.mark_local(mine)
+    assert not await e._remote_known(0, mine)
+    fires = e.gspro.fires
+    # An online player's launch, sent by GSPro's log's feed before its marker is followed.
+    log("LaunchExt Vars: sp 135.36, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n")
+    theirs = _tick()
+    known = asyncio.create_task(e._remote_known(fires, theirs))
+    await asyncio.sleep(0.2)
+    assert not known.done()
+    log("Online Generic Shot - updating shot in progress\n")
+    assert await asyncio.wait_for(known, 2.0) and e.gspro.fire_of(fires, theirs) == fires + 1
+    assert e.gspro.fire_of(0, mine) == fires   # (and this PC's keeps its own)
+    # A swing here and a shot the sniffer's online feed knew as theirs, both taken off the feed at the
+    # same count, with GSPro's log a read behind them: each finds its own fire once both are logged.
+    base, swing, online = e.gspro.fires, time.monotonic(), time.monotonic() + 0.01
+    e.gspro.mark_local(swing)
+    e.gspro.mark_online(online)
+    log(" * ------- Shot Fired! ------- *\nLaunchExt Vars: sp 60.1, el 30, az 0, ts 6000, sa 0, cy 0, id 1\n"
+        "LaunchExt Vars: sp 99.1, el 16.55, az -5.35, ts 1199.63, sa -1.86, cy 0, id 1\n"
+        "Online Generic Shot - updating shot in progress\n")
+    assert e.gspro.fire_of(base, online) == base + 2 and e.gspro.fire_of(base, swing) == base + 1
+    e.gspro.claim_fire(base + 2, online)
+    later = time.monotonic() + 0.02   # (another of theirs: not the fire the first was found as)
+    e.gspro.mark_online(later)
+    assert e.gspro.fire_of(base, later) is None
+
+
+async def test_an_online_players_holed_ball_is_recorded_from_gspros_log_until_the_next_shot(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, _ = _file_engine(tmp_path, [])
+    got = []
+    e._record_result = lambda shot_id, outcome, tag, putt, rec=None, **kw: got.append((shot_id, outcome, putt))
+
+    def log(text):
+        for ev in parse_events(text):
+            e.gspro.apply(ev)
+    marker = "LaunchExt Vars: sp 2.97, el 0, az 0.75, ts 0, sa 0, cy 0, id 1\nLaunchExt - Putting Mode\n" \
+             "Online Generic Shot - updating shot in progress\n"
+    log(marker)
+    watch = asyncio.create_task(e._remote_holed(7, 1, "[t]", None, True))
+    await asyncio.sleep(0.3)
+    log("Hole out !!! \n")
+    await asyncio.wait_for(watch, 2.0)
+    assert got == [(7, "holed", True)]
+    # A drop logged once the next shot has fired is that shot's, not this one's.
+    log(marker)
+    watch = asyncio.create_task(e._remote_holed(8, 2, "[t]", None, True))
+    log(" * ------- Shot Fired! ------- *\nHole out !!! \n")
+    await asyncio.wait_for(watch, 2.0)
+    assert got == [(7, "holed", True)]
+
+
 async def test_a_round_file_gspro_has_yet_to_write_is_waited_for(tmp_path):
     # No currentRound.dat yet (GSPro writes it first at a round's first stroke): not "gone", waited for.
     path = tmp_path / "currentRound.dat"
@@ -3529,6 +3846,99 @@ def test_a_stroke_played_on_is_not_holed(tmp_path):
     ace = rec(1, "7I", hole="Hole 16, par 3, 150 yards", outcome="holed")
     rec(1, "7I", hole="Hole 16, par 3, 150 yards")
     assert outcome(ace) == "holed"
+
+
+def test_an_online_stroke_misnamed_as_a_local_players_doesnt_touch_their_strokes(tmp_path):
+    from commentator.hud import Hud
+    from commentator.models import Shot
+    from commentator.store import Store
+
+    path = str(tmp_path / "s.db")
+    s = Store(path)
+
+    def rec(n, club, online=False, outcome=None, yards=None):
+        return s.record_shot(player="Josh", hole="Hole 1, par 4, 400 yards", shot=Shot(club=club),
+                             before=Hud(lie="green" if club == "PT" else "fairway", shot_number=n), after=Hud(),
+                             tags=[], carry_game_yards=None, total_yards=None, offline_yards=None,
+                             to_pin_yards=yards, outcome=outcome, online=online)
+
+    def row(i):
+        return tuple(s.db.execute("SELECT outcome, finish_yards FROM shots WHERE id = ?", (i,)).fetchone())
+
+    approach = rec(2, "8I", yards=150)
+    rec(3, "8I", online=True, yards=140)          # an opponent's, read as Josh's: not where Josh's finished
+    putt = rec(3, "PT", outcome="holed", yards=4)
+    rec(4, "PT", online=True, yards=3)            # and Josh's holed putt wasn't played on
+    assert row(approach) == (None, 4.0) and row(putt)[0] == "holed"   # (finished where his own putt began)
+    theirs = rec(2, "8I", online=True, yards=120)  # an opponent's approach, then their conceded putt
+    gimme = s.record_gimme(theirs, left_yards=1.0)
+    assert s.db.execute("SELECT online FROM shots WHERE id = ?", (gimme,)).fetchone()[0] == 1
+    assert row(theirs) == (None, 1.0) and row(approach) == (None, 4.0)
+    s.db.execute("UPDATE shots SET finish_yards = NULL WHERE id = ?", (approach,))
+    s.db.execute("UPDATE round_records SET finishes_gen = NULL")
+    s.db.commit()
+    s.db.close()
+    s = Store(path)                               # the startup backfill pairs them the same way
+    assert row(approach) == (None, 4.0) and row(putt)[0] == "holed"
+
+
+def test_an_online_shot_into_the_water_isnt_finished_from_its_drop(tmp_path):
+    from commentator.hud import Hud
+    from commentator.models import Shot
+    from commentator.store import Store
+
+    path = str(tmp_path / "s.db")
+    s = Store(path)
+
+    def rec(n, online, tags=(), player="Bob"):
+        return s.record_shot(player=player, hole="Hole 1, par 4, 400 yards", shot=Shot(club="8I"),
+                             before=Hud(lie="fairway", shot_number=n), after=Hud(), tags=list(tags),
+                             carry_game_yards=None, total_yards=None, offline_yards=None, to_pin_yards=150 - n,
+                             online=online)
+
+    def finish(i):
+        return s.db.execute("SELECT finish_yards FROM shots WHERE id = ?", (i,)).fetchone()[0]
+
+    wet = rec(2, True, ["in_water"])
+    rec(3, True)                                  # (its number not counting the penalty: from the drop)
+    local = rec(2, False, ["in_water"], "Josh")   # this PC's: its number counts the penalty, as on HEAD
+    rec(3, False, player="Josh")
+    assert finish(wet) is None and finish(local) == 147
+    s.db.execute("UPDATE round_records SET finishes_gen = NULL")
+    s.db.commit()
+    s.db.close()
+    s = Store(path)                               # nor does the startup backfill
+    assert finish(wet) is None
+
+
+def test_an_online_shamble_drive_isnt_finished_from_the_partners_drive_it_was_copied_from(tmp_path):
+    from commentator.hud import Hud
+    from commentator.models import Shot
+    from commentator.store import Store
+
+    path = str(tmp_path / "s.db")
+    s = Store(path)
+
+    def rec(n, online, player, yards):
+        return s.record_shot(player=player, hole="Hole 1, par 4, 400 yards", shot=Shot(club="DR"),
+                             before=Hud(lie="tee" if n == 1 else "fairway", shot_number=n), after=Hud(), tags=[],
+                             carry_game_yards=None, total_yards=None, offline_yards=None, to_pin_yards=yards,
+                             fmt="shamble", shared_ball=True, online=online)
+
+    def finish(i):
+        return s.db.execute("SELECT finish_yards FROM shots WHERE id = ?", (i,)).fetchone()[0]
+
+    drive = rec(1, True, "Bob", 400)
+    second = rec(2, True, "Bob", 120)          # (from the partner's picked drive)
+    rec(3, True, "Bob", 10)
+    local = rec(1, False, "Josh", 400)         # this PC's: filled from the next stroke, as on HEAD
+    rec(2, False, "Josh", 120)
+    assert finish(drive) is None and finish(second) == 10 and finish(local) == 120
+    s.db.execute("UPDATE round_records SET finishes_gen = NULL")
+    s.db.commit()
+    s.db.close()
+    s = Store(path)                            # nor does the startup backfill
+    assert finish(drive) is None and finish(second) == 10
 
 
 def test_a_scramble_shot_isnt_finished_from_the_next_stroke(tmp_path):
@@ -5304,6 +5714,15 @@ def test_the_recorded_lie_is_where_gspro_says_the_shot_was_played_from(tmp_path)
     assert e._played_from(Hud(lie="fringe", shot_number=2), full, played, "green") == "fringe"
     # A GSPro that doesn't log penalty surfaces (or no log for the shot): the HUD read stands.
     assert e._played_from(Hud(lie="rough", shot_number=2), full, {}, "rough") == "rough"
+    # An online player's stale "1" read off the fairway, short of the tee's length: the fairway stands.
+    remote, york1 = {**played, "remote": True}, "Hole 1, par 4, 417 yards"
+    assert e._played_from(Hud(lie="fairway", shot_number=1, to_pin="160.0 yards"), full, remote, None, york1) == "fairway"
+    assert e._played_from(Hud(lie="fairway", shot_number=1, to_pin="160.0 yards"), full, played, None, york1) == "tee"
+    assert e._played_from(Hud(lie="tee", shot_number=1, to_pin="380.0 yards"), full, remote, None, york1) == "tee"
+    # Off the green, whatever the tee's length (none to go by here).
+    assert e._played_from(Hud(lie="green", shot_number=1), Shot(club="PT"), remote, None, None) == "green"
+    # From a surface GSPro logged (the bunker), whatever the lie read.
+    assert e._played_from(Hud(lie="", shot_number=1), full, {**remote, "penalty": "sand"}, None, None) == "sand"
     e.gspro.logs_penalty_surface = False
     assert e._played_from(Hud(lie="rough", shot_number=2), full, played, "fairway") == "rough"
     # GSPro's round file has the stroke's StartingSurface: it's the lie, over the HUD's.
@@ -6596,7 +7015,17 @@ def test_gspros_round_file_moves_a_shot_filed_under_another_hole_and_leaves_pick
     assert not e._refile_from_round_file(later) and recs[3].hole_seq == 17
     e._file_pins.clear()
     e._file_tracks = round_file.tracks(entries)
+    # A friend's online ball at the same speed struck before it, named as Steve's: never in this PC's file.
+    friend = ShotRecord("Steve", Shot(ball_speed=40.0), seventeen, Hud(), [], round_id=r.id, hole_seq=17,
+                        shot_number=1, par=3, shot_id=e.store.record_shot(
+                            player="Steve", hole=seventeen, shot=Shot(ball_speed=40.0), before=Hud(shot_number=1),
+                            after=Hud(), tags=[], carry_game_yards=None, total_yards=None, offline_yards=None,
+                            online=True), online=True)
+    e.state.record_shot(friend)
+    for i, x in enumerate(recs[:3] + [friend, recs[3]]):
+        x.impact_seq = i
     assert e._refile_from_round_file(left)
+    assert friend.hole_seq == 17 and friend.shot_number == 1
     moved = recs[3]
     assert e._file_pins == {entries[2]["ShotID"]: moved.shot_id}   # the store takes it whatever its number
     assert (moved.hole_seq, moved.hole, moved.shot_number, moved.par) == (16, sixteen, 3, 4)
@@ -8322,6 +8751,22 @@ def test_a_late_concession_on_a_tracked_full_shot_a_stale_record_calls_a_putt_is
         == (None, "green")
 
 
+def test_an_online_players_conceded_putt_from_the_fringe_rests_on_the_green(tmp_path):
+    e = _mini_engine(tmp_path)
+    putt = Shot(ball_speed=12, putter=True, club="PT")
+
+    def conceded(online):
+        sid = e.store.record_shot(player="Paul", hole="Hole 1", shot=putt, before=Hud(lie="fringe", shot_number=2),
+                                  after=Hud(lie="fringe"), tags=[], carry_game_yards=None, total_yards=None,
+                                  offline_yards=None, online=online)   # (its starting lie, kept for its rest)
+        rec = ShotRecord("Paul", putt, "Hole 1", Hud(lie="fringe"), [], shot_id=sid, online=online)
+        e._record_result(sid, "conceded", "[t]", putt=True, rec=rec)
+        return e.store.db.execute("SELECT lie_after FROM shots WHERE id = ?", (sid,)).fetchone()[0], rec
+    lie, rec = conceded(True)
+    assert lie == "green" and rec.rest_lie == "green"
+    assert conceded(False)[0] == "fringe"   # (this PC's: as before)
+
+
 def test_a_late_concession_on_a_putt_gspros_round_file_made_a_full_shot_is_a_full_shots(tmp_path):
     from commentator.round import Round
 
@@ -8428,6 +8873,27 @@ async def test_a_shots_hit_and_rest_go_to_the_live_streams_by_the_pcs_clock(tmp_
     assert played == [(None, None)]
 
 
+async def test_an_online_players_putt_into_the_water_is_tagged_from_its_own_fire(tmp_path, monkeypatch):
+    import dataclasses
+    from commentator.models import Shot, ShotEvent
+    from commentator.sources.gspro_log import parse_events
+    cfg = Config(log_dir=str(tmp_path))
+    engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=ReplaySource("data/flight_test.jsonl"),
+                    live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=SpeechQueue(cfg, ConsoleTTS()),
+                    rng=random.Random(0))
+    engine._fire_log_followed = lambda: True
+    engine._capture_impact(ev := ShotEvent(shot=Shot()))
+    for line in parse_events("LaunchExt Vars: sp 9.1, el 0, az 0.75, ts 0, sa 0, cy 0, id 1\nLaunchExt - Putting Mode\n"
+                             "Online Generic Shot - updating shot in progress\nHit_water\n"):
+        engine.gspro.apply(line)
+    tags = []
+    real = engine.store.record_shot
+    monkeypatch.setattr(engine.store, "record_shot", lambda *a, **kw: (tags.append(kw.get("tags")), real(*a, **kw))[1])
+    await engine.handle_shot(dataclasses.replace(ev, shot=Shot(ball_speed=9.1, putter=True, club="PT"),
+                                                 hud_hint=Hud(), impact_hud_hint=Hud(lie="green", shot_number=2)))
+    assert tags and "in_water" in tags[0]
+
+
 async def test_a_shot_its_round_file_had_no_rest_for_gets_its_rest_from_gspros_log(tmp_path, monkeypatch):
     # (a putt, or GSPro's classic look: the round file isn't waited on, the log says when it stopped)
     from types import SimpleNamespace
@@ -8467,3 +8933,1422 @@ async def test_spoken_calls_restate_a_presets_voice_but_the_hazard_reader_doesnt
         await engine._complete("preshot-hazards", llm, "List the hazards.", [])
         ending = "\n\n" + voice_note(cfg) if restated else ""
         assert llm.prompts == ["React to this shot." + ending, "Reply to the chat." + ending, "List the hazards."]
+
+
+def _online_round(tmp_path, local="Tacobill", remote="Bsizzle"):
+    from commentator.round import Round
+    e, _ = _file_engine(tmp_path, [])
+    r = e.round = Round(league=e.league, gspro_players=[local, remote], course="X", scheduled_format=None, holes=18)
+    r.par.update({1: 4, 2: 3, 3: 5})
+    got = []
+
+    def record(shot_id, outcome, tag, putt, rec=None, **kw):
+        got.append((shot_id, outcome, putt))
+        if rec is not None:
+            rec.outcome = outcome
+        return True
+    e._record_result = record
+
+    def shot(player, seq, n, online=True, putt=False, sid=None):
+        rec = ShotRecord(player, Shot(club="PT" if putt else "7I", carry=None if putt else 150), None,
+                         Hud(lie="green" if putt else "fairway"), [], round_id=r.id, hole_seq=seq,
+                         shot_number=n, shot_id=sid or len(e.state.shots) + 1, online=online)
+        e.state.record_shot(rec)
+        return rec
+    return e, r, shot, got
+
+
+async def test_an_online_players_shot_never_takes_this_pcs_monitors_club_data(tmp_path):
+    from commentator.models import ShotEvent
+    e, *_ = _online_round(tmp_path)
+    theirs, mine = ShotEvent(shot=Shot(ball_speed=150.0), online=True), ShotEvent(shot=Shot(ball_speed=150.2))
+
+    class Source:
+        async def events(self):
+            yield theirs
+            yield mine
+
+    class Clubs:
+        filled = []
+
+        async def fill(self, shot, impact):
+            self.filled.append(shot)
+    e.source, e._club_feed = Source(), Clubs()
+    await e._pump_source()
+    got = [e._events.get_nowait() for _ in range(e._events.qsize())]
+    assert Clubs.filled == [mine.shot] and got[:2] == [theirs, mine]
+
+
+async def test_an_online_players_shot_isnt_waited_on_past_the_rounds_end(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    impact, g = time.monotonic(), e.gspro
+    # Known as theirs before GSPro's log has its fire: waited on there (unlogged, no crash), not in the file.
+    e._shot_seq, rest = 2, e._remote_rest
+    rested = []
+
+    async def remote_rest(*a, **k):
+        rested.append(True)
+        return await rest(*a, **k)
+    e._remote_rest = remote_rest
+    assert await asyncio.wait_for(e._wait_for_file(Hud(), "[t]", False, player="Bsizzle", ball_speed=135.0,
+                                                   impact=impact, unit="yards", seq=1, fires0=0, online=True), 1) \
+        == (Hud(), False, None, {}) and rested == [True]
+    e._shot_seq = 0
+    g.fires, g._fire_at[1], g._fire_info[1] = 1, impact, {"player": None, "remote": True}   # (no rest logged)
+    for end in ("booth", "gspro"):
+        r.closing = False
+        wait = asyncio.create_task(e._remote_rest(1, impact, e._shot_seq, "[t]", Hud(), wait=30))
+        await asyncio.sleep(0.15)
+        assert not wait.done()
+        if end == "booth":
+            r.closing = True
+        else:
+            g.round_ends += 1
+        await asyncio.wait_for(wait, 1)
+
+
+def test_an_online_players_hole_out_is_their_score_and_this_pcs_players_never_take_one(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    e._online_holed(shot("Tacobill", 1, 4, online=True))   # a friend's ball misnamed as this PC's player's
+    holed = shot("Bsizzle", 1, 5, putt=True)
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    assert r.online_scores == {"Bsizzle": {1: 5}} and r.score_of("Bsizzle", 1) == 5
+    # Its shots moved to the next hole (the booth's hole count corrected): the hole-out goes with them.
+    for x in e.state.shots:
+        if x.player == "Bsizzle":
+            x.hole_seq = 2
+    e._settle_online_concedes(r)
+    assert r.online_scores == {"Bsizzle": {2: 5}}
+    for x in e.state.shots:
+        if x.player == "Bsizzle":
+            x.hole_seq = 1
+    e._settle_online_concedes(r)
+    # The log's score and then the card's stand over it.
+    side = next(s for s in r.sides if "Bsizzle" in s.gspro)
+    r.card_scores["Bsizzle"] = {1: 6}
+    assert r.card_score(side, 1) == 6
+    r.log_scores["Bsizzle"] = {1: 7}
+    assert r.card_score(side, 1) == 7 and "Bsizzle" not in e._online_players(r)
+
+
+def test_an_online_players_score_to_par_on_the_tees_gives_their_hole_scores_unless_its_net(tmp_path):
+    from commentator.hud import OtherPlayer
+    from commentator.sources.gspro_log import parse_events
+    e, r, shot, got = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 4, putt=True)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert r.online_scores == {"Bsizzle": {1: 5}} and r.online_from["Bsizzle"][1] == "to par"
+    # The last stroke had no outcome and the score is one more: GSPro gave the next putt.
+    assert got == [(2, "conceded", True)]
+    shot("Bsizzle", 2, 2, putt=True)
+    r.seq = 3
+    # Read off the others board (with a ball out), another's turn up: through hole 2, one more over.
+    e._note_online_setup(Hud(shot_number=1, score_to_par="E", lie="tee",
+                             others=[OtherPlayer("Bsizzle", "420 yards", "+2")]), "Tacobill")
+    assert r.online_scores["Bsizzle"] == {1: 5, 2: 4}
+    assert r.score_of("Tacobill", 1) is None   # this PC's player: their log has their scores
+    # Their own box read on their tee stands over the board's; one that gives no score takes it back,
+    # and hole 1's from the reading before it (which of the two was misread can't be told). Hole 1 still
+    # has its gimme (four strokes, the last not holed, and they've left it); hole 2 they haven't left.
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+9", to_pin="380 yards", lie="tee"), "Bsizzle")
+    assert r.online_scores["Bsizzle"] == {1: 5} and r.online_from["Bsizzle"][1] == "gimme"
+    # A handicap round's scores to par are net: those scores go, and no more are had from them.
+    e.gspro.apply(next(iter(parse_events("HCP: 1 stroke adjusted\n"))))
+    shot("Bsizzle", 3, 5, putt=True)
+    holed = shot("Bsizzle", 3, 6, putt=True)
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    r.seq = 4
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+4", to_pin="380 yards", lie="tee"), "Bsizzle")
+    assert r.hcp_scoring and r.online_scores["Bsizzle"] == {1: 5, 2: 3, 3: 6}   # (hole 2's gimme: they've left it)
+    assert r.online_from["Bsizzle"][1] == "gimme" and e.state.shots[1].outcome == "conceded"
+
+
+async def test_an_online_players_score_to_par_read_on_a_misread_hole_change_goes_when_its_taken_back(tmp_path):
+    from commentator.models import HoleChangeEvent
+    e, r, shot, _ = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    r.start_hole_assumed = True
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 4, putt=True)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="180 yards", lie="tee"), "Bsizzle")
+    shot("Bsizzle", 2, 3, putt=True)
+    r.seq = 3   # a misread banner counted a hole
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert r.online_scores["Bsizzle"] == {1: 5, 2: 3}
+    await e._correct_hole(HoleChangeEvent(previous=None, current="Hole 2 Par 3", course="X", correction="revert"))
+    assert r.seq == 2 and r.online_scores["Bsizzle"] == {1: 5} and 2 not in r.online_to_par["Bsizzle"]
+
+
+def test_an_online_players_inferred_scores_never_cut_this_pcs_players_holes_or_stand_once_theyre_local(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.log_scores["Tacobill"] = {1: 4, 2: 3}
+    r.seq = 2
+    r.card_scores["Bsizzle"] = {1: 5}   # (a card read a hole behind: none yet on hole 2; no shot of theirs seen)
+    putt = shot("Bsizzle", 2, 3, putt=True)   # their putt, no outcome yet when the round was quit
+    putt.lie_before = "green"
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and r.cut_short == {"Bsizzle"}
+    # Theirs stop at hole 1, as before: the putt they hadn't finished on isn't taken as holed.
+    side = next(s for s in r.sides if "Bsizzle" in s.gspro)
+    assert r.side_stats(side, e.state.shots).scores == {1: 5}
+    assert r.player_stats("Bsizzle", e.state.shots).scores == {1: 5}
+    assert 2 in r.side_stats(next(s for s in r.sides if "Tacobill" in s.gspro), e.state.shots).scores
+    # A shot of theirs played on this PC: they're no online player, and their inferred scores go.
+    r.set_online_score("Bsizzle", 2, 4, "to par")
+    shot("Bsizzle", 2, 1, online=False)
+    assert e._online_players(r) == set() and r.score_of("Bsizzle", 2) is None
+
+
+def test_an_online_players_next_setup_says_where_their_last_stroke_came_to_rest(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    rests, finishes = [], []
+    e.store.set_lie_after = lambda sid, lie: rests.append((sid, lie)) or lie
+    e.store.set_shot_result = lambda sid, **kw: finishes.append((sid, kw))
+    approach = shot("Bsizzle", 1, 2)
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="12 feet"), "Bsizzle")
+    assert rests == [(approach.shot_id, "green")] and approach.rest_lie == "green" and got == []
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    e._note_online_setup(Hud(shot_number=4, lie="Green", to_pin="2 feet"), "Bsizzle")
+    assert got == [(putt.shot_id, "missed", True)] and finishes[0][0] == putt.shot_id
+    assert rests[1:] == [(putt.shot_id, "green")] and putt.rest_lie == "green"
+    # This PC's player's setups are theirs to read as ever.
+    local = shot("Tacobill", 1, 2, online=False)
+    e._note_online_setup(Hud(shot_number=3, lie="Rough", to_pin="40 yards"), "Tacobill")
+    assert local.rest_lie is None and len(rests) == 2
+
+
+def test_a_lie_from_the_next_setup_is_taken_back_once_its_player_is_this_pcs(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    misnamed = shot("Tacobill", 1, 1)   # a friend's tee shot, named as this PC's player before they've hit
+    e._note_online_setup(Hud(shot_number=2, lie="Rough", to_pin="150 yards"), "Tacobill")
+    assert misnamed.rest_lie == "rough"
+    shot("Tacobill", 1, 2, online=False)
+    e._settle_online_concedes(r)
+    assert restored == [(misnamed.shot_id, None)] and misnamed.rest_lie is None and not e._online_setups
+
+
+def test_an_online_players_hole_out_stands_when_the_stroke_before_it_is_recorded_after_it(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False).impact_seq = 1
+    holed = shot("Bsizzle", 1, 4, putt=True)
+    holed.impact_seq, holed.outcome = 5, "holed"
+    e._online_holed(holed)
+    shot("Bsizzle", 1, 3, putt=True).impact_seq = 4   # struck first, its handler done after
+    e._settle_online_concedes(r)
+    assert r.online_scores == {"Bsizzle": {1: 4}} and got == []
+
+
+def test_a_stroke_whose_next_setup_was_seen_is_never_given_a_gimme(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    approach = shot("Bsizzle", 1, 2)
+    e._note_online_setup(Hud(shot_number=3, lie="Sand", to_pin="20 yards"), "Bsizzle")
+    r.card_scores["Bsizzle"] = {1: 3}   # holed from the bunker, the chip unseen: played, not given
+    e._settle_online_concedes(r)
+    assert got == [] and approach.rest_lie == "sand" and approach.outcome is None
+
+
+def test_an_online_players_scores_are_never_a_shared_balls_or_kept_once_their_shots_are_anothers(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.online_scores["Bsizzle"] = {1: 4}
+    side = next(s for s in r.sides if "Bsizzle" in s.gspro)
+    assert r.card_score(side, 1) == 4
+    assert r.card_score(replace(side, gspro=["Tacobill", "Bsizzle"]), 1) is None   # a partner may be this PC's
+    misnamed = shot("Bsizzle", 1, 1)
+    r.online_to_par["Bsizzle"] = {1: (1, True)}
+    assert e._online_players(r) == {"Bsizzle"} and r.online_scores
+    misnamed.player = "Mcbain"   # it was another online player's
+    e._online_players(r)
+    assert not r.online_scores and not r.online_to_par
+
+
+def test_gspros_logged_hole_out_takes_back_a_gimme_given_off_a_misread_score(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    del e._record_result
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+        finish_of = staticmethod(lambda sid: (None, None))
+    e.store = Store()
+    putt = shot("Bsizzle", 1, 4, putt=True)
+    r.card_scores["Bsizzle"] = {1: 5}   # read a stroke high before the hole-out came
+    e._settle_online_concedes(r)
+    assert putt.outcome == "conceded"
+    assert e._record_result(putt.shot_id, "holed", "[shot 4]", putt=True, rec=putt)
+    assert putt.outcome == "holed" and not e._online_concedes and putt.shot_id not in e._conceded_ids
+
+
+def test_a_lie_from_the_next_setup_is_taken_back_once_its_shot_is_another_online_players(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    e.store.restore_lie_after = lambda sid, lie: lie
+    r.roster["Mcbain"] = "Mcbain"
+    tee = shot("Bsizzle", 1, 1)
+    e._note_online_setup(Hud(shot_number=2, lie="Rough", to_pin="150 yards"), "Bsizzle")
+    assert tee.rest_lie == "rough"
+    tee.player = "Mcbain"   # it was Mcbain's: Bsizzle's setup isn't where it came to rest
+    e._settle_online_concedes(r)
+    assert tee.rest_lie is None and not e._online_setups
+
+
+
+def test_handicap_scoring_first_logged_with_end_round_takes_back_net_scores(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, r, shot, _ = _online_round(tmp_path)
+    e._log_round_ends = e.gspro.round_ends
+    r.set_online_score("Bsizzle", 1, 4, "to par")
+    for ev in parse_events("HCP: 1 stroke adjusted\nEnd Round Button Click\n"   # in one poll, the next course too
+                           "Loading Course file C:/Courses/b_gsp/b_gsp.gkd\nLoading course B\n"):
+        e.gspro.apply(ev)
+    assert not e.gspro.hcp_scoring
+    e._check_log_round()
+    assert r.hcp_scoring and r.score_of("Bsizzle", 1) is None
+
+
+def test_a_lie_from_the_next_setup_stays_when_its_player_is_renamed(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    tee = shot("Bsizzle", 1, 1)
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    assert r.rename_player("Bsizzle", "Bsizzle7231")
+    tee.player = "Bsizzle7231"   # (as _spelled moves their shots)
+    e._settle_online_concedes(r)
+    assert tee.rest_lie == "fairway" and e._online_setups
+
+
+def test_an_online_players_score_to_par_never_gives_fewer_strokes_than_theyve_played(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 4, putt=True)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="E", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert r.online_scores["Bsizzle"] == {1: 4}
+    late = shot("Bsizzle", 1, 5, putt=True)   # a stroke recorded late: the read was a misread
+    late.outcome = "missed"
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None
+    # Through hole 2 read right (+1): hole 2 isn't had off the misread E either (it'd be a 4, not their 3).
+    shot("Bsizzle", 2, 3, putt=True)
+    r.seq = 3
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="380 yards", lie="tee"), "Bsizzle")
+    assert r.score_of("Bsizzle", 2) is None and not e._online_concedes
+
+
+def test_an_online_player_with_only_inferred_scores_stops_before_a_hole_they_hadnt_finished(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.log_scores["Tacobill"] = {1: 4, 2: 3}
+    r.seq = 2
+    shot("Bsizzle", 1, 4, putt=True)
+    r.set_online_score("Bsizzle", 1, 4, "to par")
+    shot("Bsizzle", 2, 2, putt=True).lie_before = "green"   # unfinished when the round was quit
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and r.cut_short == {"Bsizzle"}
+    assert r.player_stats("Bsizzle", e.state.shots).scores == {1: 4}
+    assert r.player_stats("Tacobill", e.state.shots).scores == {1: 4, 2: 3}
+    # Stored marked as played on another PC (the stats page can hide them), this PC's player not.
+    db = e.store.db
+    assert sorted(map(tuple, db.execute("SELECT side, online FROM rounds"))) == [("Bsizzle", 1), ("Tacobill", 0)]
+    assert sorted(map(tuple, db.execute("SELECT player, online FROM player_rounds"))) == [("Bsizzle", 1), ("Tacobill", 0)]
+
+
+def test_a_round_with_no_online_player_keeps_its_cutoff_on_quit(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.log_scores["Tacobill"] = {1: 4, 2: 3}
+    r.card_scores["Bsizzle"] = {1: 5}   # this PC's too (no shot of theirs named yet), a hole behind
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 1 and not r.cut_short
+
+
+def test_an_online_players_hole_out_overrules_a_score_to_par_reading_for_the_next_hole_too(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    r.par[2] = 4
+    shot("Tacobill", 1, 1, online=False)
+    holed = shot("Bsizzle", 1, 4, putt=True)
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="380 yards", lie="tee"), "Bsizzle")
+    shot("Bsizzle", 2, 4, putt=True)
+    r.seq = 3
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="380 yards", lie="tee"), "Bsizzle")
+    assert r.score_of("Bsizzle", 1) == 4 and r.score_of("Bsizzle", 2) is None
+
+
+
+def test_an_online_players_score_to_par_off_a_hole_whose_shots_went_to_another_goes(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    r.roster["Mcbain"] = "Mcbain"
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 4, putt=True)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="380 yards", lie="tee"), "Bsizzle")
+    misnamed = shot("Bsizzle", 2, 3, putt=True)
+    r.seq = 3
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="380 yards", lie="tee"), "Bsizzle")
+    assert r.score_of("Bsizzle", 2) == 3
+    misnamed.player = "Mcbain"
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 2) is None and 2 not in r.online_to_par["Bsizzle"]
+
+
+def test_a_stroke_set_up_for_with_its_lie_unread_is_never_given_a_gimme(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    approach = shot("Bsizzle", 1, 2)
+    e._note_online_setup(Hud(shot_number=3, lie=None, to_pin="20 yards"), "Bsizzle")
+    r.card_scores["Bsizzle"] = {1: 3}
+    e._settle_online_concedes(r)
+    assert got == [] and approach.outcome is None
+
+
+def test_a_setup_seen_for_a_strokes_old_owner_never_counts_against_its_new_ones_score(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e._player = lambda *texts: texts[0]
+    e.store.set_lie_after = lambda sid, lie: lie
+    e.store.restore_lie_after = lambda sid, lie: lie
+    r.roster["Mcbain"] = "Mcbain"
+    shot("Tacobill", 1, 1, online=False)
+    stroke = shot("Mcbain", 1, 4)
+    e._note_online_setup(Hud(shot_number=5, lie="Rough", to_pin="20 yards"), "Mcbain")
+    r.seq = 2
+    r.online_to_par["Bsizzle"] = {1: (0, True)}
+    stroke.player = "Bsizzle"   # it was Bsizzle's fourth, holed off the card's par
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 4
+
+
+def test_a_gimme_given_off_a_misread_score_goes_when_the_next_stroke_is_set_up_for(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    del e._record_result
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+        finish_of = staticmethod(lambda sid: (None, None))
+    e.store = Store()
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    r.card_scores["Bsizzle"] = {1: 4}   # read before they'd finished
+    e._settle_online_concedes(r)
+    assert putt.outcome == "conceded"
+    e._note_online_setup(Hud(shot_number=4, lie="Green", to_pin="3 feet"), "Bsizzle")
+    assert putt.outcome == "missed" and not e._online_concedes
+
+
+def test_an_online_players_reading_stays_with_their_strokes_numbers_unread(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, None, putt=True)
+    r.online_to_par["Bsizzle"] = {1: (1, True)}
+    e._settle_online_concedes(r)
+    assert r.online_to_par["Bsizzle"] == {1: (1, True)} and r.score_of("Bsizzle", 1) == 5
+
+
+def test_an_online_players_inferred_score_is_never_a_side_of_partners_on_one_profile(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.online_scores["Bsizzle"] = {1: 4}
+    side = next(s for s in r.sides if "Bsizzle" in s.gspro)
+    assert r.card_score(replace(side, players=["Ann", "Bob"]), 1) is None
+
+
+def test_gspros_logged_hole_out_takes_back_a_miss_from_a_misread_next_setup(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    del e._record_result
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+        finish_of = staticmethod(lambda sid: (None, None))
+    e.store = Store()
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    e._note_online_setup(Hud(shot_number=4, lie="Green", to_pin="3 feet"), "Bsizzle")
+    assert putt.outcome == "missed" and e._online_strokes(r, "Bsizzle", 1) == 4
+    assert e._record_result(putt.shot_id, "holed", "[shot 3]", putt=True, rec=putt)
+    assert putt.outcome == "holed" and not e._online_setups and e._online_strokes(r, "Bsizzle", 1) == 3
+
+
+def test_a_shambles_drive_takes_no_lie_from_a_setup_that_may_be_a_partners_drive(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    drive = shot("Bsizzle", 1, 1)
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    assert drive.rest_lie == "fairway"
+    # The setup screen turns out to have said shamble: the drive's lie had goes.
+    r.setup_mode = "shamble"
+    e._play_setup_format(r)
+    assert restored == [(drive.shot_id, None)] and drive.rest_lie is None and not e._online_setups
+    # And none's had from here on; later strokes' are their own ball's.
+    r.seq = 2
+    drive2 = shot("Bsizzle", 2, 1)
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    assert drive2.rest_lie is None
+    approach = shot("Bsizzle", 2, 2)
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="9 feet"), "Bsizzle")
+    assert approach.rest_lie == "green"
+
+
+def test_handicap_scoring_first_seen_at_a_tee_setup_takes_back_gimmes_had_off_net_scores(tmp_path):
+    from commentator.sources.gspro_log import parse_events
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False).impact_seq = 1
+    putt = shot("Bsizzle", 1, 4, putt=True)
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert putt.outcome == "conceded"
+    e.gspro.apply(next(iter(parse_events("HCP: 1 stroke adjusted\n"))))
+    e._note_online_setup(Hud(shot_number=1, score_to_par="+1", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert r.hcp_scoring and putt.outcome is None and not e._online_concedes and not r.online_scores.get("Bsizzle")
+
+
+def test_a_handicap_cards_gross_row_for_a_player_with_no_shots_here_doesnt_cut_this_pcs_holes(tmp_path):
+    # Before handicap cards' Gross rows were read, that row never counted against this PC's player.
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.log_scores["Tacobill"] = {1: 4, 2: 3}
+    r.card_scores["Bsizzle"] = {1: 5}   # a remote friend's Gross row, no shot of theirs named here
+    r.note_hcp_scoring()
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and r.cut_short == {"Bsizzle"}
+    assert r.player_stats("Tacobill", e.state.shots).scores == {1: 4, 2: 3}
+
+
+def test_a_shambles_drive_isnt_given_a_gimme_off_a_score_that_may_be_a_partners_drive(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 2, 1, online=False)
+    drive = shot("Bsizzle", 2, 1)
+    r.card_scores["Bsizzle"] = {2: 2}
+    e._settle_online_concedes(r)
+    assert got == [(drive.shot_id, "conceded", False)] and drive.outcome == "conceded"
+    e._void_result = lambda sid, rec: setattr(rec, "outcome", None)
+    r.setup_mode = "shamble"
+    e._play_setup_format(r)
+    assert drive.outcome is None and not e._online_concedes
+    e._settle_online_concedes(r)
+    assert drive.outcome is None and len(got) == 1
+
+
+def test_a_handicap_cards_remote_gross_row_never_finishes_a_hole_for_this_pcs_players(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path, local="Tacobill", remote="Bsizzle")
+    r.note_hcp_scoring()
+    shot("Tacobill", 1, 1, online=False)
+    shot("Tacobill", 1, 2, online=False).lie_before = "green"   # on the green, unfinished at the quit
+    r.card_scores["Bsizzle"] = {1: 5}   # a remote friend's Gross row: finished, a hole HEAD never read
+    assert e._record_round_stats(r, "quit", complete=False) == {} and r.stats_through == 0
+
+
+def test_a_late_joiner_with_no_score_yet_doesnt_cut_a_hole_this_pcs_other_player_finished(tmp_path):
+    from commentator.round import Round
+    e, _ = _file_engine(tmp_path, [])
+    r = e.round = Round(league=e.league, gspro_players=["Ann", "Bob", "Bsizzle"], course="X",
+                        scheduled_format=None, holes=18)
+    for name, n in (("Ann", 1), ("Bob", 2)):
+        e.state.record_shot(ShotRecord(name, Shot(club="7I", carry=150), None, Hud(lie="fairway"), [], round_id=r.id,
+                                       hole_seq=2, shot_number=1, shot_id=n, online=False))
+    r.note_hcp_scoring()
+    r.log_scores["Ann"] = {1: 4, 2: 3}
+    r.card_scores["Bsizzle"] = {1: 5}   # a remote friend's Gross row a hole behind
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and "Ann" not in r.cut_short
+
+
+@pytest.mark.parametrize("hcp", [False, True])
+def test_an_online_friend_a_hole_behind_doesnt_count_this_pcs_late_joiners_unfinished_hole(tmp_path, hcp):
+    from commentator.round import Round
+    e, _ = _file_engine(tmp_path, [])
+    r = e.round = Round(league=e.league, gspro_players=["Ann", "Bob", "Bsizzle"], course="X",
+                        scheduled_format=None, holes=18)
+    r.par.update({1: 4, 2: 3})
+    mk = lambda p, seq, n, sid, online=False, putt=False: e.state.record_shot(ShotRecord(
+        p, Shot(club="PT" if putt else "7I", carry=None if putt else 150), None, Hud(lie="green" if putt else "fairway"),
+        [], round_id=r.id, hole_seq=seq, shot_number=n, shot_id=sid, online=online))
+    mk("Ann", 1, 1, 1)
+    mk("Bsizzle", 1, 1, 2, online=True)
+    mk("Bob", 2, 1, 3)
+    mk("Bob", 2, 2, 4, putt=True)   # joined on hole 2, a putt to go when the round was quit
+    r.log_scores["Ann"] = {1: 4, 2: 3}
+    r.card_scores["Bsizzle"] = {1: 5}   # (with handicap scoring, its Gross row)
+    if hcp:
+        r.note_hcp_scoring()
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and "Bob" in r.cut_short and "Ann" not in r.cut_short
+    assert r.player_stats("Bob", e.state.shots).scores == {}
+    assert r.player_stats("Ann", e.state.shots).scores == {1: 4, 2: 3}
+
+
+def test_a_handicap_rounds_remote_gross_row_finishes_a_hole_this_pcs_player_holed_out_on(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.note_hcp_scoring()
+    shot("Tacobill", 1, 1, online=False)
+    shot("Tacobill", 1, 2, online=False, putt=True).outcome = "holed"   # no score line of theirs yet
+    r.card_scores["Bsizzle"] = {1: 5}
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 1 and r.player_stats("Tacobill", e.state.shots).scores == {1: 2}
+
+
+def test_a_handicap_rounds_remote_gross_row_a_hole_behind_doesnt_undo_this_pcs_hole_out(tmp_path):
+    from commentator.round import Round
+    e, _ = _file_engine(tmp_path, [])
+    r = e.round = Round(league=e.league, gspro_players=["Tacobill", "Bsizzle", "Bob"], course="X",
+                        scheduled_format=None, holes=18)
+    r.par.update({1: 4, 2: 3})
+    r.note_hcp_scoring()
+    for n, (seq, k) in enumerate(((2, 1), (2, 2)), 1):
+        e.state.record_shot(ShotRecord("Tacobill", Shot(club="7I", carry=150), None, Hud(lie="fairway"), [],
+                                       round_id=r.id, hole_seq=seq, shot_number=k, shot_id=n, online=False))
+    e.state.shots[-1].outcome = "holed"   # a late joiner's hole-out, no score line of theirs yet
+    r.card_scores.update({"Bsizzle": {1: 5, 2: 4}, "Bob": {1: 6}})
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 2 and r.cut_short == {"Bob"}
+    assert r.player_stats("Tacobill", e.state.shots).scores == {2: 2}
+
+
+def test_an_online_players_strokes_with_unread_numbers_still_count_against_a_score_to_par(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False).impact_seq = 1
+    for n in (1, 2, 3, 4, None):
+        shot("Bsizzle", 1, n)
+    assert e._online_strokes(r, "Bsizzle", 1) == 5
+    for x in e.state.shots:   # one with a penalty stroke after its second: 1, 3, 4 and one unread
+        if x.player == "Bsizzle" and x.shot_number and x.shot_number > 1:
+            x.shot_number += 1
+    e.state.shots.remove(next(x for x in e.state.shots if x.player == "Bsizzle" and x.shot_number == 5))
+    assert [x.shot_number for x in e.state.shots if x.player == "Bsizzle"] == [1, 3, 4, None]
+    assert e._online_strokes(r, "Bsizzle", 1) == 5
+    r.seq = 2
+    e._note_online_setup(Hud(shot_number=1, score_to_par="E", to_pin="180 yards", lie="tee"), "Bsizzle")
+    assert r.score_of("Bsizzle", 1) is None
+
+
+def test_an_online_player_with_a_stroke_number_read_twice_isnt_given_a_phantom_gimme(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    for n in (1, 2, 3, 3):   # a stale read: four strokes, the last two both read as the third
+        shot("Bsizzle", 1, n)
+    r.card_scores["Bsizzle"] = {1: 4}
+    e._settle_online_concedes(r)
+    assert got == [] and not e._online_concedes
+
+
+def test_a_handicap_rounds_quit_keeps_its_cutoff_with_no_remote_gross_score_on_the_hole(tmp_path):
+    from commentator.round import Round
+    e, _ = _file_engine(tmp_path, [])
+    r = e.round = Round(league=e.league, gspro_players=["Ann", "Bob", "Bsizzle"], course="X",
+                        scheduled_format=None, holes=18)
+    r.par.update({1: 4, 2: 3})
+    for n, (p, seq) in enumerate((("Ann", 1), ("Bob", 1), ("Ann", 2)), 1):
+        e.state.record_shot(ShotRecord(p, Shot(club="7I", carry=150), None, Hud(lie="fairway"), [], round_id=r.id,
+                                       hole_seq=seq, shot_number=1, shot_id=n, online=False))
+    r.note_hcp_scoring()
+    r.log_scores.update({"Ann": {1: 4, 2: 3}, "Bob": {1: 5}})
+    r.card_scores["Bsizzle"] = {1: 5}
+    r.seq = 2
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 1   # (Bob hadn't teed off on it)
+    r.card_scores["Bsizzle"] = {1: 5, 2: 3}
+    e._record_round_stats(r, "quit", complete=False)
+    assert r.stats_through == 1
+
+
+def test_an_online_hole_out_with_a_stale_stroke_number_is_as_many_strokes_as_were_seen(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    for n in (1, 2, 3):
+        shot("Bsizzle", 1, n)
+    holed = shot("Bsizzle", 1, 3, putt=True)   # the putt's number read stale
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    assert r.score_of("Bsizzle", 1) == 4
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 4
+
+
+def test_an_online_hole_out_whose_stroke_number_went_unread_still_scores(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    for n in (1, 2, 3):
+        shot("Bsizzle", 1, n)
+    holed = shot("Bsizzle", 1, None, putt=True)
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    assert r.score_of("Bsizzle", 1) == 4
+    r.drop_online_score("Bsizzle", 1, "holed")
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 4
+
+
+def test_an_online_players_stale_putt_number_isnt_a_phantom_conceded_putt_in_their_stats(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True)
+    holed = shot("Bsizzle", 1, 3, putt=True)   # the holed putt's number read stale
+    holed.outcome = "holed"
+    e._online_holed(holed)
+    assert r.score_of("Bsizzle", 1) == 4
+    r.stats_through = 1
+    stats = r.side_stats(r.side_for("Bsizzle"), e.state.shots)
+    assert (stats.putts, stats.three_putts) == (2, 0)
+    assert (r.player_stats("Bsizzle", e.state.shots).putts) == 2
+
+
+@pytest.mark.parametrize("last", [None, 3])   # the last stroke's number unread, or read stale
+def test_an_online_players_gimme_after_a_stroke_whose_number_was_unread_or_stale_is_still_given(tmp_path, last):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    for n in (1, 2, 3):
+        shot("Bsizzle", 1, n)
+    x = shot("Bsizzle", 1, last, putt=True)
+    r.card_scores["Bsizzle"] = {1: 5}
+    e._settle_online_concedes(r)
+    assert got == [(x.shot_id, "conceded", True)] and x.shot_id in e._online_concedes
+    e._settle_online_concedes(r)   # kept on settling again
+    assert x.shot_id in e._online_concedes and x.outcome == "conceded"
+
+
+def test_an_online_players_gimme_is_given_again_at_its_new_number_when_an_earlier_stroke_turns_out_theirs(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    numbers = []
+    record = e._record_result
+
+    def numbered(shot_id, outcome, tag, putt, rec=None, **kw):
+        numbers.append(kw.get("gimme_number"))
+        return record(shot_id, outcome, tag, putt, rec=rec, **kw)
+    e._record_result = numbered
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    unnamed = shot("Bsizzle", 1, None)
+    unnamed.player = None
+    x = shot("Bsizzle", 1, None, putt=True)
+    r.card_scores["Bsizzle"] = {1: 3}
+    e._settle_online_concedes(r)
+    assert numbers == [3] and x.outcome == "conceded"
+    unnamed.player = "Bsizzle"   # an earlier stroke found theirs, and the card corrected with it
+    r.card_scores["Bsizzle"] = {1: 4}
+    e._settle_online_concedes(r)
+    assert numbers == [3, 4] and x.outcome == "conceded" and x.shot_id in e._online_concedes
+
+
+def test_an_online_putt_set_up_from_off_the_green_after_has_no_conceded_putt_in_stats(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    e._note_online_setup(Hud(shot_number=4, lie="Rough", to_pin="8 yards"), "Bsizzle")
+    assert putt.outcome == "missed" and putt.rest_lie == "rough"
+    r.card_scores["Bsizzle"] = {1: 4}   # the chip-in after it unrecorded
+    e._settle_online_concedes(r)
+    assert putt.outcome == "missed"
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+
+
+@pytest.mark.parametrize("to_pin", [None, "3 yards"])
+def test_an_online_putt_from_the_fringe_set_up_on_the_green_after_rests_on_the_green(tmp_path, to_pin):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    putt.lie_before = putt.rest_lie = "fringe"   # (its stored rest: where it was struck from)
+    e._note_online_setup(Hud(shot_number=4, lie="Green", to_pin=to_pin), "Bsizzle")
+    assert putt.outcome == "missed" and putt.rest_lie == "green"
+    r.card_scores["Bsizzle"] = {1: 4}   # the putt after it unrecorded
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 1
+
+
+def test_an_online_players_hole_joined_mid_way_on_an_unread_stroke_isnt_scored_as_from_the_first(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    putt = shot("Bsizzle", 1, None, putt=True)
+    putt.lie_before = "green"
+    putt.outcome = "holed"
+    e._online_holed(putt)
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None and not r.online_scores.get("Bsizzle")
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).holes_scored == 0
+    putt.lie_before = "tee"   # an ace, its number unread
+    e._online_holed(putt)
+    assert r.score_of("Bsizzle", 1) == 1
+
+
+def test_an_online_players_hole_joined_mid_way_on_a_stale_first_stroke_isnt_an_ace(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    putt = shot("Bsizzle", 1, 1, putt=True)   # a stale "1", read off the green
+    putt.lie_before = "green"
+    putt.outcome = "holed"
+    e._online_holed(putt)
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None and not r.online_scores.get("Bsizzle")
+    # Nor is it their drive, or a green in one.
+    putt.rest_lie = "green"
+    r.stats_through = 1
+    stats = r.player_stats("Bsizzle", e.state.shots)
+    assert stats.fir[1] == stats.gir[1] == 0
+    side = r.side_stats(next(s for s in r.sides if "Bsizzle" in s.gspro), e.state.shots)
+    assert side.fir[1] == side.gir[1] == 0
+
+
+def test_an_online_putt_found_in_the_water_after_its_next_setup_keeps_its_miss_but_not_that_lie(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    putt = shot("Bsizzle", 1, 2, putt=True)
+    e._note_online_setup(Hud(shot_number=3, lie="Rough", to_pin="8 yards"), "Bsizzle")
+    assert putt.outcome == "missed" and putt.rest_lie == "rough"
+    putt.tags = ["in_water"]
+    e._settle_online_concedes(r)
+    assert putt.outcome == "missed" and restored and restored[0][0] == putt.shot_id
+    assert putt.rest_lie == restored[0][1] != "rough"
+
+
+def test_an_online_putt_into_the_water_doesnt_take_its_drops_distance_for_its_finish(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    e.store.restore_lie_after = lambda sid, lie: lie
+    finishes, restored = [], []
+    e.store.set_shot_result = lambda sid, finish_yards=None, outcome=None: finishes.append((sid, finish_yards))
+    e.store.restore_finish_yards = lambda sid, yards: restored.append((sid, yards))
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    wet = shot("Bsizzle", 1, 2, putt=True)
+    wet.tags = ["in_water"]
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="9 yards"), "Bsizzle")   # (from its drop)
+    assert wet.outcome == "missed" and not finishes
+    putt = shot("Bsizzle", 1, 3, putt=True)   # its splash found only after the next setup
+    e._note_online_setup(Hud(shot_number=4, lie="Green", to_pin="6 yards"), "Bsizzle")
+    assert putt.outcome == "missed" and finishes == [(putt.shot_id, 6.0)]
+    putt.tags = ["in_water"]
+    e._settle_online_concedes(r)
+    assert restored and restored[0][0] == putt.shot_id
+
+
+def test_an_online_putts_miss_from_a_setup_goes_when_an_earlier_stroke_turns_out_theirs(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    unnamed = shot("Bsizzle", 1, None)
+    unnamed.player = None
+    putt = shot("Bsizzle", 1, None, putt=True)
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="2 feet"), "Bsizzle")
+    assert putt.outcome == "missed" and e._online_strokes(r, "Bsizzle", 1) == 3
+    unnamed.player = "Bsizzle"   # the putt was their third: setup 3 wasn't for the stroke after it
+    e._settle_online_concedes(r)
+    assert putt.outcome is None and not e._online_setups and e._online_strokes(r, "Bsizzle", 1) == 3
+
+
+@pytest.mark.parametrize("putt", [True, False])
+def test_an_online_strokes_next_setup_after_an_earlier_one_turns_out_theirs_replaces_the_stale_one(tmp_path, putt):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    e.store.restore_lie_after = lambda sid, lie: lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    unnamed = shot("Bsizzle", 1, None)
+    unnamed.player = None
+    x = shot("Bsizzle", 1, None, putt=putt)
+    if not putt:
+        x.hud = Hud()
+    e._note_online_setup(Hud(shot_number=3, lie="Green" if putt else "Rough", to_pin="2 feet"), "Bsizzle")
+    assert (x.outcome == "missed") if putt else (x.rest_lie == "rough")
+    unnamed.player = "Bsizzle"   # x was their third, and setup 4 (its lie unread) comes before any settling
+    e._note_online_setup(Hud(shot_number=4, to_pin="2 feet"), "Bsizzle")
+    assert (x.outcome == "missed") if putt else (x.rest_lie != "rough" and x.shot_id not in e._online_setups)
+    r.card_scores["Bsizzle"] = {1: 5 if putt else 4}
+    e._settle_online_concedes(r)
+    assert x.outcome == ("missed" if putt else None) and not e._online_concedes
+
+
+def test_an_online_strokes_setup_after_it_turns_out_another_online_players_replaces_the_stale_one(tmp_path):
+    from commentator.round import Round
+    e, _, shot, got = _online_round(tmp_path)
+    r = e.round = Round(league=e.league, gspro_players=["Tacobill", "Bsizzle", "Alice"], course="X",
+                        scheduled_format=None, holes=18)
+    e.store.set_lie_after = lambda sid, lie: lie
+    e.store.restore_lie_after = lambda sid, lie: None
+    shot("Tacobill", 1, 1, online=False).round_id = r.id
+    drive = shot("Alice", 1, 1)
+    drive.round_id, drive.hud = r.id, Hud()
+    e._note_online_setup(Hud(shot_number=2, lie="Rough"), "Alice")
+    assert drive.rest_lie == "rough"
+    drive.player = "Bsizzle"   # Bsizzle's, misnamed: their setup for the same stroke number comes before any settling
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway"), "Bsizzle")
+    e._settle_online_concedes(r)
+    assert drive.rest_lie == "fairway" and drive.shot_id in e._online_setups
+
+
+def test_an_online_putts_setup_read_again_with_its_lie_says_it_rested_off_the_green(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    e._note_online_setup(Hud(shot_number=4, to_pin="8 yards"), "Bsizzle")   # its lie unread
+    assert putt.outcome == "missed" and putt.rest_lie is None
+    e._note_online_setup(Hud(shot_number=4, lie="Fringe", to_pin="8 yards"), "Bsizzle")
+    assert putt.outcome == "missed" and putt.rest_lie == "fringe" and got == [(putt.shot_id, "missed", True)]
+    r.card_scores["Bsizzle"] = {1: 4}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+
+
+def test_an_online_players_green_in_regulation_under_their_other_name_counts_for_both(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 1, 1)
+    drive.lie_before = "tee"
+    approach = shot("Bsizzle", 1, 2)
+    approach.lie_before, approach.hud = "fairway", Hud()   # where it stopped unread
+    putt = shot("Bob", 1, 3, putt=True)
+    putt.lie_before, putt.outcome = "green", "holed"
+    r.card_scores["Bsizzle"] = {1: 3}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).gir == (1, 1)
+
+
+
+def test_an_online_players_approach_conceded_under_their_other_name_is_a_green_in_regulation_for_both(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 1, 1)
+    drive.lie_before = "tee"
+    approach = shot("Bob", 1, 2)
+    approach.lie_before, approach.outcome = "fairway", "conceded"
+    r.card_scores["Bsizzle"] = {1: 3}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).gir == (1, 1)
+    assert r.player_stats("Bob", e.state.shots).gir == (1, 1)
+
+
+def test_an_online_players_drive_with_their_next_stroke_under_their_other_name_isnt_a_missed_fairway(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bob", 1, 1)
+    drive.lie_before, drive.hud = "tee", Hud()   # where it stopped unread
+    shot("Bsizzle", 1, 2).lie_before = "fairway"
+    putt = shot("Bob", 1, None, putt=True)
+    putt.lie_before = "green"
+    r.stats_through = 1
+    assert r.player_stats("Bob", e.state.shots).fir == (1, 1)
+    assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 0)
+
+
+def test_this_pcs_players_stats_on_misnamed_online_strokes_count_putts_as_before(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 2, 1, online=False)   # this PC's player (a stroke played here, on another hole)
+    shot("Tacobill", 1, 1)
+    shot("Tacobill", 1, 2)
+    shot("Tacobill", 1, 3, putt=True)
+    shot("Tacobill", 1, 3, putt=True)
+    r.card_scores["Tacobill"] = {1: 4}
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Tacobill"), e.state.shots).putts == 3
+    assert r.player_stats("Tacobill", e.state.shots).putts == 3
+
+
+@pytest.mark.parametrize("last", [None, 3])   # the last stroke's number unread, or read stale
+def test_an_online_gimme_after_a_stale_number_is_stored_as_its_stroke_and_goes_when_set_up_for(tmp_path, last):
+    e, r, shot, got = _online_round(tmp_path)
+    del e._record_result
+    gimmes = []
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+        finish_of = staticmethod(lambda sid: (None, None))
+
+        def record_gimme(self, shot_id, left, number=None):
+            gimmes.append(number)
+    e.store = Store()
+    for n in (1, 2, 3):
+        shot("Bsizzle", 1, n)
+    putt = shot("Bsizzle", 1, last, putt=True)
+    r.card_scores["Bsizzle"] = {1: 5}   # read before they'd finished
+    e._settle_online_concedes(r)
+    assert putt.outcome == "conceded" and gimmes == [5]
+    e._note_online_setup(Hud(shot_number=5, lie="Green", to_pin="3 feet"), "Bsizzle")
+    assert putt.outcome == "missed" and not e._online_concedes
+
+
+def test_a_store_gimme_takes_the_stroke_number_its_given(tmp_path):
+    from commentator.models import Shot
+    from commentator.store import Store
+    s = Store(str(tmp_path / "s.db"))
+    putt = s.record_shot(player="Josh", hole="Hole 1, par 4, 400 yards", shot=Shot(club="PT"),
+                         before=Hud(lie="green", shot_number=3), after=Hud(), tags=[], carry_game_yards=None,
+                         total_yards=None, offline_yards=None, to_pin_yards=6)
+    numbers = lambda: [x[0] for x in s.db.execute("SELECT shot_number FROM shots WHERE outcome = 'gimme' ORDER BY id")]
+    s.record_gimme(putt)
+    s.record_gimme(putt, None, number=5)
+    assert numbers() == [4, 5]
+    s.close()
+
+
+def test_an_online_players_gimme_after_an_approach_with_its_number_unread_counts_as_a_putt(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 2, 1)
+    drive.rest_lie = "fairway"
+    approach = shot("Bsizzle", 2, None)
+    r.card_scores["Bsizzle"] = {2: 3}
+    e._settle_online_concedes(r)
+    assert approach.outcome == "conceded"
+    r.stats_through = 2
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+
+
+def test_a_shambles_drive_with_its_number_unread_takes_no_lie_from_the_next_setup(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    r.no_scramble = True
+    drive = shot("Bsizzle", 1, None)
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    assert drive.rest_lie is None and not e._online_setups
+    # One had before the shamble was known goes at settling, its number unread or not.
+    r.no_scramble = False
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    assert drive.rest_lie == "fairway"
+    r.no_scramble = True
+    e._settle_online_concedes(r)
+    assert restored == [(drive.shot_id, None)] and not e._online_setups
+
+
+def test_an_online_players_unscored_hole_counts_the_putt_played_after_one_known_missed(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    missed = shot("Bsizzle", 1, 3, putt=True)
+    missed.outcome, missed.lie_before = "missed", "green"
+    last = shot("Bsizzle", 1, 3, putt=True)   # played after it, its number read stale; no card read
+    last.lie_before, last.outcome = "green", "holed"
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).scores == {1: 4}
+    assert r.player_stats("Bsizzle", e.state.shots).scores == {1: 4}
+
+
+def test_what_setups_gave_a_player_found_to_be_this_pcs_goes_at_the_next_setup(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    del e._record_result
+
+    class Store:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+        finish_of = staticmethod(lambda sid: (None, None))
+        set_lie_after = staticmethod(lambda sid, lie: lie)
+        restore_lie_after = staticmethod(lambda sid, lie: lie)
+    e.store = Store()
+    approach = shot("Bsizzle", 1, 2)
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="9 feet"), "Bsizzle")
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    r.card_scores["Bsizzle"] = {1: 4}
+    e._settle_online_concedes(r)
+    assert approach.rest_lie == "green" and putt.outcome == "conceded"
+    shot("Bsizzle", 2, 1, online=False)   # a stroke played here: this PC's player after all
+    e._note_online_setup(Hud(shot_number=2, lie="Fairway", to_pin="150 yards"), "Tacobill")
+    assert putt.outcome is None and approach.rest_lie is None
+    assert not e._online_concedes and not e._online_setups
+
+
+def test_an_online_players_stats_read_their_strokes_in_order_whatever_their_numbers_read(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 1, 1)
+    drive.rest_lie, drive.lie_before = "fairway", "tee"
+    approach = shot("Bsizzle", 1, None)   # its number unread: it was the second
+    approach.lie_before = "fairway"
+    r.card_scores["Bsizzle"] = {1: 3}
+    e._settle_online_concedes(r)
+    assert approach.outcome == "conceded"
+    r.stats_through = 1
+    for stats in (r.side_stats(r.side_for("Bsizzle"), e.state.shots), r.player_stats("Bsizzle", e.state.shots)):
+        assert stats.gir == (1, 1) and stats.scramble == (0, 0) and stats.putts == 1
+    assert approach.shot_number is None   # (the records themselves untouched)
+
+
+def test_an_online_players_stroke_read_past_a_stale_one_isnt_a_penalty(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.card_scores["Bsizzle"] = {}
+    shot("Bsizzle", 2, 1)
+    shot("Bsizzle", 2, 1)
+    shot("Bsizzle", 2, 3, putt=True).outcome = "holed"
+    r.card_scores["Bsizzle"][2] = 3
+    r.stats_through = 2
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).penalties == 0
+
+
+@pytest.mark.parametrize("how", ["water", "picked up"])
+def test_an_online_players_hole_ended_by_a_penalty_or_pick_up_gets_no_conceded_putt(tmp_path, how):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    for n in (1, 2, 3):
+        shot("Bsizzle", 1, n)
+    last = shot("Bsizzle", 1, 4)
+    r.card_scores["Bsizzle"] = {1: 5}
+    e._settle_online_concedes(r)
+    assert last.outcome == "conceded"   # (a gimme, as far as was known)
+    if how == "water":
+        last.tags.append("in_water")
+    else:
+        r.picked_up.add(("Bsizzle", 1))
+    e._settle_online_concedes(r)
+    assert last.shot_id not in e._online_concedes
+    last.outcome = None
+    e._settle_online_concedes(r)
+    assert last.outcome is None and last.shot_id not in e._online_concedes
+
+
+@pytest.mark.parametrize("full, putter", [("Bsizzle", "Bob"), ("Bob", "Bsizzle")])
+def test_an_online_players_stats_number_their_strokes_under_either_name_together(tmp_path, full, putter):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.roster["Bsizzle"] = "Bob"
+    shot(full, 1, 1)
+    shot(full, 1, 2)
+    putt = shot(putter, 1, None, putt=True)   # the putt under their other name, its number unread
+    putt.outcome = "holed"
+    r.card_scores["Bsizzle"] = {1: 3}
+    r.stats_through = 1
+    assert r.player_stats(putter, e.state.shots).putts == 1
+
+
+def test_an_online_players_last_stroke_into_the_water_isnt_a_conceded_putt_in_their_stats(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True).lie_before = "green"
+    wet = shot("Bsizzle", 1, 4, putt=True)
+    wet.lie_before = "green"
+    wet.tags.append("in_water")
+    r.card_scores["Bsizzle"] = {1: 5}
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 2
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 2
+
+
+def test_an_online_players_drive_into_the_water_isnt_a_fairway_off_its_drop(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 1, 1)
+    drive.tags.append("in_water")
+    drive.hud = Hud()   # (no resting read: an online player's)
+    shot("Bsizzle", 1, 2).lie_before = "fairway"   # (its number not counting the penalty: from the drop)
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).fir == (0, 1)
+    assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 1)
+
+
+def test_an_online_players_last_stroke_into_the_water_with_no_card_scores_nothing(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True).lie_before = "green"
+    wet = shot("Bsizzle", 1, 4, putt=True)
+    wet.lie_before = "green"
+    wet.tags.append("in_water")   # the hole left before their next (no card for it)
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).holes_scored == 0
+    assert r.player_stats("Bsizzle", e.state.shots).holes_scored == 0
+
+
+@pytest.mark.parametrize("n", [None, 1])   # the stroke after the splash: its number unread, or read stale
+def test_an_online_players_strokes_after_a_splash_with_their_number_unread_score_nothing(tmp_path, n):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 2, 1).tags.append("in_water")   # (a penalty stroke GSPro may have scored after it, or not)
+    x = shot("Bsizzle", 2, n, putt=True)   # the second stroke or the third
+    x.lie_before = "green"
+    r.card_scores["Bsizzle"] = {2: 3}
+    e._settle_online_concedes(r)
+    assert not got and x.outcome is None   # no gimme off a stroke count not known
+    r.stats_through = 2
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+    x.outcome = "holed"
+    e._online_holed(x)
+    e._settle_online_concedes(r)
+    assert 2 not in r.online_scores.get("Bsizzle", {})
+
+
+def test_a_shambles_approach_with_its_number_unread_keeps_its_lie_from_the_next_setup(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    r.no_scramble = True
+    shot("Bsizzle", 1, 1)
+    approach = shot("Bsizzle", 1, None)   # the second stroke, its number unread
+    e._note_online_setup(Hud(shot_number=3, lie="Green", to_pin="20 feet"), "Bsizzle")
+    assert approach.rest_lie == "green"
+    e._settle_online_concedes(r)
+    assert not restored and approach.rest_lie == "green" and approach.shot_id in e._online_setups
+
+
+def test_an_online_players_conceded_putt_goes_to_the_name_their_last_stroke_was_under(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    missed = shot("Bsizzle", 1, 3, putt=True)
+    missed.outcome, missed.lie_before = "missed", "green"
+    holed = shot("Bob", 1, 4, putt=True)
+    holed.outcome, holed.lie_before = "holed", "green"
+    r.card_scores["Bsizzle"] = {1: 4}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 1
+    assert r.player_stats("Bob", e.state.shots).putts == 1
+
+
+def test_an_online_players_conceded_putt_after_a_stroke_under_their_other_name_is_that_names(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2).rest_lie = "green"
+    shot("Bob", 1, 3, putt=True).lie_before = "green"   # missed; the next one given
+    r.card_scores["Bsizzle"] = {1: 4}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 0
+    assert r.player_stats("Bob", e.state.shots).putts == 2
+
+
+def test_an_online_players_hole_after_a_splash_with_numbers_unread_isnt_scored_from_their_shots(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 2, 1).tags.append("in_water")
+    holed = shot("Bsizzle", 2, None, putt=True)   # the second stroke or the third
+    holed.outcome, holed.lie_before = "holed", "green"
+    r.stats_through = 2
+    assert 2 not in r.side_stats(r.side_for("Bsizzle"), e.state.shots).scores
+    assert 2 not in r.player_stats("Bsizzle", e.state.shots).scores
+
+
+def test_an_online_players_hole_out_counts_no_conceded_putt_past_it_off_a_card_reading_more(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    missed = shot("Bsizzle", 1, 3, putt=True)
+    missed.outcome, missed.lie_before = "missed", "green"
+    holed = shot("Bsizzle", 1, 4, putt=True)
+    holed.outcome, holed.lie_before = "holed", "green"
+    r.card_scores["Bsizzle"] = {1: 5}   # (a misread)
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).putts == 2
+    assert r.player_stats("Bsizzle", e.state.shots).putts == 2
+
+
+def test_an_online_players_drive_into_the_water_isnt_a_fairway_off_their_drops_unread_number(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    drive = shot("Bsizzle", 1, 1)
+    drive.tags.append("in_water")
+    drive.hud = Hud()   # (where it went unread)
+    shot("Bsizzle", 1, None).lie_before = "fairway"   # the drop: the second stroke or the third
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).fir[0] == 0
+    assert r.player_stats("Bsizzle", e.state.shots).fir[0] == 0
+
+
+def test_an_online_players_card_one_past_an_approach_short_of_the_green_isnt_a_gir(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1).lie_before = "tee"
+    approach = shot("Bsizzle", 1, 2)
+    approach.lie_before, approach.rest_lie = "fairway", "bunker"   # (its next stroke unseen)
+    r.card_scores["Bsizzle"] = {1: 3}
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).gir == (0, 1)
+
+
+def test_an_online_players_unscored_hole_counts_their_strokes_under_either_name(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True).lie_before = "green"
+    last = shot("Bob", 1, 3, putt=True)   # played after it, its number read stale; no card read
+    last.lie_before, last.outcome = "green", "holed"
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).scores == r.player_stats("Bob", e.state.shots).scores == {1: 4}
+
+
+def test_an_online_shamble_players_approach_with_its_number_unread_doesnt_say_where_their_drive_went(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.no_scramble = True
+    shot("Bsizzle", 1, 1).hud = Hud()   # (where it went unread; the team played on from a partner's)
+    shot("Bsizzle", 1, None).lie_before = "fairway"
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).fir == (0, 0)
+    assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 0)
+
+
+def test_an_online_players_hole_left_without_holing_out_scores_the_gimme_after_their_last_stroke(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    shot("Bsizzle", 1, 3, putt=True)   # stopped by the hole, no drop in GSPro's log
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None   # they may putt again yet
+    r.stats_through = 1
+    assert r.player_stats("Bsizzle", e.state.shots).scores == {}   # not taken as holed: one short
+    shot("Bsizzle", 2, 1)
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 4 and r.online_from["Bsizzle"][1] == "gimme"
+    assert (4, "conceded", True) in got
+    # Their score to par stands over it (a stroke of theirs may have gone unseen), and a hole-out over both.
+    r.set_online_score("Bsizzle", 1, 5, "to par")
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) == 5 and r.online_from["Bsizzle"][1] == "to par"
+    # None on a hole they left mid-way.
+    del r.online_scores["Bsizzle"][1], r.online_from["Bsizzle"][1]
+    r.left["Bsizzle"] = 0
+    e._settle_online_concedes(r)
+    assert r.score_of("Bsizzle", 1) is None
+
+
+async def test_a_late_hole_change_keeps_an_online_players_strokes_from_before_their_tee_shot(tmp_path):
+    from commentator.models import HoleChangeEvent
+    e, r, shot, _ = _online_round(tmp_path)
+    r.start_hole_assumed = False
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    putt.outcome = "holed"
+    tee = shot("Bsizzle", 1, 1)   # hole 2's, filed under hole 1: the hole change came late
+    second = shot("Bsizzle", 1, 1)   # its number read stale: no tee shot
+    second.lie_before = "fairway"
+    other = shot("Mcbain", 1, 4, putt=True)   # one with no tee shot among them moves with the rest
+    await e._correct_hole(HoleChangeEvent(previous=None, current="Hole 2 Par 3", course="X", correction="log"))
+    assert r.seq == 2 and [x.hole_seq for x in e.state.shots] == [1, 1, 2, 2, 2]
+    assert tee.hole_seq == second.hole_seq == other.hole_seq == 2 and putt.hole_seq == 1
+
+
+def test_an_online_players_hole_played_under_their_other_name_is_scored_from_the_shots_under_either(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.roster["Bsizzle"] = "Bob"
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    last = shot("Bsizzle", 1, 3, putt=True)   # no card read
+    last.lie_before, last.outcome = "green", "holed"
+    shot("Bob", 2, 1)
+    r.stats_through = 1
+    assert r.player_stats("Bob", e.state.shots).scores == r.player_stats("Bsizzle", e.state.shots).scores != {}
+
+
+@pytest.mark.parametrize("shamble", [True, False])
+@pytest.mark.parametrize("unsure", [False, True])   # a penalty later on the hole leaving its count unknown
+def test_an_online_players_approach_read_as_their_drive_isnt_where_their_drive_went(tmp_path, unsure, shamble):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.no_scramble = shamble
+    shot("Bsizzle", 1, 1).hud = Hud(lie="rough")
+    approach = shot("Bsizzle", 1, 1)   # its number read stale
+    approach.lie_before, approach.rest_lie = "rough", "fairway"
+    if unsure:
+        shot("Bsizzle", 1, 3).tags = ["in_water"]
+        shot("Bsizzle", 1, None)
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).fir == (0, 1)
+    assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 1)
+
+
+def test_an_online_shamble_players_second_stroke_doesnt_say_where_their_drive_went(tmp_path):
+    e, r, shot, _ = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    r.no_scramble = True
+    shot("Bsizzle", 1, 1).hud = Hud()   # (where it went unread; the team played on from a partner's)
+    shot("Bsizzle", 1, 2).lie_before = "fairway"
+    r.stats_through = 1
+    assert r.side_stats(r.side_for("Bsizzle"), e.state.shots).fir == (0, 0)
+    assert r.player_stats("Bsizzle", e.state.shots).fir == (0, 0)
+
+
+@pytest.mark.parametrize("later", [False, True])   # the splash known at the setup, or only after it
+def test_an_online_players_ball_in_the_water_doesnt_rest_where_the_next_setup_is(tmp_path, later):
+    e, r, shot, _ = _online_round(tmp_path)
+    e.store.set_lie_after = lambda sid, lie: lie
+    restored = []
+    e.store.restore_lie_after = lambda sid, lie: restored.append((sid, lie)) or lie
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    wet = shot("Bsizzle", 1, 2)
+    if not later:
+        wet.tags.append("in_water")
+    e._note_online_setup(Hud(shot_number=3, lie="Fairway", to_pin="150 yards"), "Bsizzle")
+    if later:
+        assert wet.rest_lie == "fairway"
+        wet.tags.append("in_water")
+        e._settle_online_concedes(r)
+        assert restored == [(wet.shot_id, None)]
+    assert wet.shot_id not in e._online_setups and (later or wet.rest_lie is None)
+
+
+def test_an_online_players_stroke_known_to_have_stopped_off_the_green_gets_no_conceded_putt(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2).rest_lie = "bunker"   # (the chip-in after it unseen)
+    r.card_scores["Bsizzle"] = {1: 3}
+    e._settle_online_concedes(r)
+    assert not got and not e._online_concedes
+
+
+def test_an_online_putt_from_the_fringe_is_still_conceded_once_its_starting_lie_is_synced_as_its_rest(tmp_path):
+    e, r, shot, got = _online_round(tmp_path)
+    shot("Tacobill", 1, 1, online=False)
+    shot("Bsizzle", 1, 1)
+    shot("Bsizzle", 1, 2)
+    putt = shot("Bsizzle", 1, 3, putt=True)
+    putt.rest_lie = "fringe"   # (the store's lie_after for it: where it was struck from)
+    r.card_scores["Bsizzle"] = {1: 4}
+    e._settle_online_concedes(r)
+    assert got == [(putt.shot_id, "conceded", True)]

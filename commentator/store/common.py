@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS shots (
     excluded INTEGER NOT NULL DEFAULT 0,         -- its round's: 1 = excluded from the stats, 2 = deleted (stats_web)
     shared_ball INTEGER NOT NULL DEFAULT 0,      -- 1 = a team format where GSPro copies balls between
                                                  -- teammates, so the next stroke may not be from this ball
+    online INTEGER NOT NULL DEFAULT 0,           -- 1 = an online player's (another PC's): GSPro's round file
+                                                 -- here has none of their strokes to match it to
     -- Club delivery, in degrees (face impact in mm from centre), only when the monitor reported club
     -- data for the shot (ContainsClubData); NULL otherwise, never a placeholder zero.
     club_path REAL, angle_of_attack REAL, face_to_target REAL, dynamic_loft REAL,
@@ -185,6 +187,8 @@ CREATE TABLE IF NOT EXISTS rounds (
                                                  -- prorating eleven holes onto nine invents a score
     players TEXT,                                -- JSON: the side's players (NULL on older rows)
     excluded INTEGER NOT NULL DEFAULT 0,         -- 1 = excluded from the stats on the local page (stats_web)
+    online INTEGER NOT NULL DEFAULT 0,           -- 1 = every player on the side played on another PC (GSPro
+                                                 -- online): its score is estimated from this PC's log
     -- GSPro's physics settings as its log writes them (4.0+, NULL before): raw values, scale unconfirmed.
     green_firmness INTEGER, fairway_firmness INTEGER, course_type INTEGER,
     launch_monitor TEXT                          -- GSPro's "LM Type" for the round, e.g. UNEEKOR EYEXO2
@@ -230,7 +234,12 @@ CREATE TABLE IF NOT EXISTS player_rounds (
     holes_played INTEGER,                        -- holes this player actually scored
     nine_to_par INTEGER,                         -- gross to par over the first nine played, on a
                                                  -- part-played round only (see the rounds table)
-    excluded INTEGER NOT NULL DEFAULT 0          -- its round's: 1 = excluded from the stats, 2 = deleted (stats_web)
+    excluded INTEGER NOT NULL DEFAULT 0,         -- its round's: 1 = excluded from the stats, 2 = deleted (stats_web)
+    online INTEGER NOT NULL DEFAULT 0            -- 1 = played on another PC (GSPro online): estimated, as rounds'
+);
+CREATE TABLE IF NOT EXISTS page_settings (       -- the stats page's own settings, set on it (stats_web)
+    key TEXT PRIMARY KEY,
+    value TEXT
 );
 CREATE INDEX IF NOT EXISTS shots_player ON shots(player);
 CREATE INDEX IF NOT EXISTS shots_lie ON shots(lie_before);

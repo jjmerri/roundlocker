@@ -465,6 +465,17 @@ class Engine(HudWatchMixin,
         self._void_watch: set[int] = set()   # shots whose result watch followed the wrong player's line
         self._before_result: dict[int, tuple] = {}   # a shot's finish as it was before its outcome landed
         self._conceded_ids: set[int] = set()   # shots whose conceded putt row is stored
+        # Online players' strokes given a conceded putt off their score on the hole: shot id -> (record,
+        # GSPro name, hole of the round, its finish before, the gimme's number), taken back if that score changes
+        # (_settle_online_concedes). An earlier round's are dropped: it's recorded, they stand.
+        self._online_concedes: dict[int, tuple] = {}
+        # Online players' strokes given a miss or lie at rest off their next setup: shot id -> (record,
+        # "missed" or "lie", what it had before), taken back if the player turns out to be this PC's.
+        self._online_setups: dict[int, tuple] = {}
+        self._online_putt_rests: set[int] = set()   # of those missed, putts given the lie off the green it was set up from
+        # Online strokes whose next was set up for: shot id -> (whose setup, the stroke number it was for)
+        self._online_set_up: dict[int, tuple[str, int]] = {}
+        self._online_copied: int | None = None   # the round whose online results have been settled with copied balls
         self._team_finished: set[int] = set()   # shared-ball shots given the team's next stroke as their finish
         # Scramble pick screens read off the screen: ({player index: fire}, {index: GSPro name}, cards,
         # read at), each card written to its ball's row once that row is recorded (the unpicked ball's
@@ -834,7 +845,7 @@ class Engine(HudWatchMixin,
                     event.received_at, event.received_fires = time.monotonic(), self.gspro.fires
                     # (queued behind other events, it can be handled after the drill's End Round)
                     event.skill_test = event.skill_test or (self._log_rounds and self.gspro.skill_test)
-                    if self._club_feed is not None and not event.shot.club_measured:
+                    if self._club_feed is not None and not event.shot.club_measured and not event.online:
                         def impact(event=event) -> None:
                             # Waiting on the monitor's log: take the impact state now, as for a held shot.
                             if event.impact_state is None:

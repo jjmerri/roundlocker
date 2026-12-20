@@ -242,6 +242,13 @@ class LeagueRoundMixin:
             balls = list(groups.values())
         else:
             balls = [s.gspro for s in r.sides]
+        if r.hcp_scoring:   # (a ball with none of this PC's players has only a Gross card row, unread before)
+            try:
+                local = self._local_gspro(r)
+            except Exception:
+                log.exception("Round %s: this PC's players", r.id)
+                local = set()
+            balls = [b for b in balls if set(b) & local] if local else balls
         holes = [set().union(*(scored(g) for g in ball)) for ball in balls]
         playing = [h for h in holes if h]
         if not playing:
