@@ -396,6 +396,7 @@ class Engine(HudWatchMixin,
         # another one there is the tray's.
         self._live_booth_session: str | None = None
         self._live_booth_after: float | None = None
+        self._live_gen = 0   # bumped by each round start and setup's start: an idle stop's failure undoes only its own state
         self._live_idle_session: str | None = None   # the mirror session the idle watch stopped
         self._live_resume_on_shot = False   # stopped for being idle mid-round: the next shot restarts it
         # Every 6-word phrase aired in the last year, so a line can't come back weeks later (not every

@@ -121,6 +121,7 @@ class LiveMixin:
     def _live_round_start(self) -> None:
         self._live_last_shot, self._live_resume_on_shot = time.monotonic(), False
         self._live_prerolled = self._live_preroll_stopped = False
+        self._live_gen += 1
         if not (self._live_on() and self.cfg.live.with_rounds):
             return
         try:
@@ -147,6 +148,7 @@ class LiveMixin:
         self._live_last_shot = self._live_setup_at = time.monotonic()
         self._live_prerolled, self._live_preroll_stopped = True, False
         self._live_preroll_owned = False
+        self._live_gen += 1
         carried = self._live_booth_on   # the last round's stream, kept on for this setup
 
         async def start() -> None:
@@ -210,6 +212,9 @@ class LiveMixin:
             if what == "start" and (changed or adopt):
                 self._live_booth_on, self._live_booth_session = True, None
                 self._live_booth_after = asked_at if changed else None
+                self._live_track_booth()
+                if self._live_booth_session is None and pc is not None:
+                    asyncio.get_running_loop().create_task(self._live_bind_booth(asked_at), name="live-bind")
             return changed
         except Exception as e:
             log.warning("Live stream: couldn't %s OBS's output: %s", what, e)
@@ -259,11 +264,22 @@ class LiveMixin:
             before = self._live_idle_session, self._live_resume_on_shot
             self._live_idle_session = session
             self._live_resume_on_shot = self.cfg.live.with_rounds and self._round_on()
-            if await self._live_call("stop") is None:
-                # OBS didn't answer: still on air, so the next pass tries again.
+            gen = self._live_gen
+            if await self._live_call("stop") is None and gen == self._live_gen:
+                # OBS didn't answer: maybe still on air, so the next pass tries again. (Still counted as
+                # stopped for the setup screen: should it have stopped, the setup's coming back restarts it.)
                 self._live_idle_session, self._live_resume_on_shot = before
                 if preround:
-                    self._live_prerolled, self._live_preroll_stopped = True, False
+                    self._live_prerolled = True
+
+    async def _live_bind_booth(self, after: float | None) -> None:
+        """The booth's output's session, as soon as the PC-side mirror sees it begin (a segment or two):
+        not left to the next idle pass, by when the tray could have replaced it."""
+        for _ in range(120):
+            await asyncio.sleep(0.5)
+            if not self._live_booth_on or self._live_booth_after != after or self._live_booth_session is not None:
+                return
+            self._live_track_booth()
 
     def _live_track_booth(self) -> None:
         """The booth's output still on air, by the PC-side mirror: once its session's seen, a different
