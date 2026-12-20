@@ -658,7 +658,8 @@ class CloudStream:
         self.queued, self.stored, self.lost, self.stamps, self.halted = {}, {}, set(), {}, None
         self.over, self._idle_said = 0.0, False
         with self._marks_lock:
-            self.setup = False   # (the booth's stop of a setup's stream with no round; the next setup screen says so again)
+            if self.clock() - self.setup_at > SETUP_LEFT_S:   # (seen since: the next stream's, kept)
+                self.setup = False   # (the booth's stop of a setup's stream with no round)
         self._status(False)
         if clean and all(p.session is None for p in self.peers):
             # Only what this stream read (and unchanged since): never anything else in the folder.

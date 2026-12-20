@@ -420,13 +420,29 @@ def test_link_requests_say_setup_from_the_setup_screen_till_the_first_shot_or_th
     segment()
     s.setup_seen()                               # the next setup screen, and no round: the booth stops OBS
     segment()
-    now[0] += 4
+    now[0] += 300                                # ...5 minutes on
     _playlist(tmp_path, 0, names, ended=True, mtime=now[0])
     s.step()
     assert s.session is None
     names.clear()
     segment()                                    # OBS's next stream, no setup screen seen since
     assert [a.get("setup") for a in _asks(api, "/segments")] == [None, True, True, None, True, None]
+
+
+def test_a_setup_screen_seen_as_the_last_stream_ends_is_kept_for_the_next(tmp_path):
+    api, now = FakeStreams(), [1.8e9]
+    s = _sink(tmp_path, api, now)
+    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    s.step()
+    now[0] += 4
+    _playlist(tmp_path, 0, ["s0.ts"], ended=True, mtime=now[0])
+    s.setup_seen()                               # the setup screen up as the round's stream ends
+    s.step()
+    assert s.session is None
+    now[0] += 4
+    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    s.step()
+    assert _asks(api, "/segments")[-1].get("setup") is True
 
 
 def _idle(api):
