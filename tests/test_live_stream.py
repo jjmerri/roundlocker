@@ -353,8 +353,13 @@ async def test_a_setup_screens_stream_stops_five_minutes_after_the_setup_is_left
     clock[0] += 4 * 60                                               # left it, no round started
     await asyncio.sleep(0.05)
     assert calls == ["start"]
+    stop = FakeObs.stop
+    monkeypatch.setattr(FakeObs, "stop", lambda self: calls.append("stop?") or 1 / 0)   # OBS not answering
     clock[0] += 61
-    await _until(lambda: calls == ["start", "stop"])
+    await _until(lambda: calls[-2:] == ["stop?", "stop?"])          # tried again, the stream still on
+    monkeypatch.setattr(FakeObs, "stop", stop)
+    await _until(lambda: calls[-1] == "stop")
+    calls[:] = [c for c in calls if c != "stop?"]
     await asyncio.sleep(0.05)
     assert calls == ["start", "stop"]                                # once
     eng._live_shot()                                                 # no round: a shot doesn't restart it

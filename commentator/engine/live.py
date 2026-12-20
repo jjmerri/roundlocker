@@ -160,6 +160,7 @@ class LiveMixin:
         """The setup screen is up (each poll that reads its Play button): a round may still follow, so a
         setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again."""
         self._live_setup_at = time.monotonic()
+        self._live_track_booth()   # (sooner than the idle watch: a stream the tray replaces moments on isn't the booth's)
         if self._live_preroll_stopped and not self._round_on():
             log.info("Live stream: back on the setup screen, on air again")
             self._live_preroll()
@@ -199,6 +200,7 @@ class LiveMixin:
                     except Exception as e:
                         log.warning("Live stream: couldn't check OBS's game sound: %s", e)
                 return getattr(obs, what)()
+        was_on = self._live_booth_on
         try:
             if what == "stop":
                 self._live_booth_on = False   # (its task can be cancelled while the stop goes ahead)
@@ -211,6 +213,8 @@ class LiveMixin:
             return changed
         except Exception as e:
             log.warning("Live stream: couldn't %s OBS's output: %s", what, e)
+            if what == "stop":
+                self._live_booth_on = was_on
             return None
 
     def _round_on(self) -> bool:
@@ -252,9 +256,14 @@ class LiveMixin:
                 continue
             else:
                 log.info("Live stream: no shots for %.0f minutes, stopping it", quiet / 60)
+            before = self._live_idle_session, self._live_resume_on_shot
             self._live_idle_session = session
             self._live_resume_on_shot = self.cfg.live.with_rounds and self._round_on()
-            await self._live_call("stop")
+            if await self._live_call("stop") is None:
+                # OBS didn't answer: still on air, so the next pass tries again.
+                self._live_idle_session, self._live_resume_on_shot = before
+                if preround:
+                    self._live_prerolled, self._live_preroll_stopped = True, False
 
     def _live_track_booth(self) -> None:
         """The booth's output still on air, by the PC-side mirror: once its session's seen, a different
