@@ -447,6 +447,21 @@ def test_a_setup_screen_seen_as_the_last_stream_ends_is_kept_for_the_next(tmp_pa
     assert _asks(api, "/segments")[-1].get("setup") is True
 
 
+def test_a_setup_screen_seen_after_obs_stopped_unsaid_is_kept_for_the_next_stream(tmp_path):
+    api, now = FakeStreams(), [1.8e9]
+    s = _sink(tmp_path, api, now)
+    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    s.step()
+    now[0] += 5
+    s.setup_seen()                               # OBS stopped with no end written; the setup screen, left
+    now[0] += s.stale + 1
+    s.step()
+    assert s.session is None                     # (found stale)
+    _playlist(tmp_path, 0, ["s0.ts"], mtime=now[0])
+    s.step()
+    assert _asks(api, "/segments")[-1].get("setup") is True
+
+
 def _idle(api):
     api.refuse["/segments"] = [(403, {"error": "not_in_plan", "message": "no shots", "action": "retry",
                                       "reason": "idle"})]

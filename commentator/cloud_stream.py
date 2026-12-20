@@ -646,7 +646,8 @@ class CloudStream:
         cloud is told; OBS's folder is emptied once every copy reading it is done."""
         if self.session is None:
             return
-        ended = self.over or self.clock()   # (OBS's end, not after the cloud's been told)
+        # OBS's end: its playlist's last write (one stopped without saying so is found stale later)
+        ended = self.playlist_ns / 1e9 if self.playlist_ns else (self.over or self.clock())
         if not self.halted and self.stream_id is not None:
             for _ in range(4):   # (a few passes: each sends up to MAX_PER_ASK)
                 # (or the cloud ended it meanwhile, or it's waiting: what's left is given up)
