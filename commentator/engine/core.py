@@ -387,6 +387,8 @@ class Engine(HudWatchMixin,
         self._obs_lock = threading.Lock()
         self._live_last_shot = time.monotonic()
         self._live_prerolled = False        # on air for the next round's setup: the last one's sign-off doesn't stop it
+        self._live_setup_at = float("-inf")   # when GSPro's setup screen (its Play button) was last seen
+        self._live_preroll_stopped = False  # the idle stop took a setup's stream off, no round having started
         self._live_idle_session: str | None = None   # the mirror session the idle watch stopped
         self._live_resume_on_shot = False   # stopped for being idle mid-round: the next shot restarts it
         # Every 6-word phrase aired in the last year, so a line can't come back weeks later (not every

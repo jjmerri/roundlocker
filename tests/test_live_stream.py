@@ -312,6 +312,69 @@ async def test_off_air_keeps_the_stream_and_idle_stops_it_till_a_shot(tmp_path, 
     assert calls == ["stop"]
     watch.cancel()
 
+async def test_a_setup_screens_stream_stops_five_minutes_after_the_setup_is_left_with_no_round(tmp_path, monkeypatch):
+    from tests.test_round import _engine as make
+
+    calls = []
+
+    class FakeObs:
+        def __init__(self, *a):
+            pass
+
+        def start(self):
+            calls.append("start")
+            return True
+
+        def stop(self):
+            calls.append("stop")
+            return True
+    monkeypatch.setattr(live_stream, "Obs", FakeObs)
+    eng = make(tmp_path)
+    eng.cfg.source.type = "connector_log"
+    eng.cfg.publish.bucket = "bkt"
+    eng.cfg.live.enabled = True
+    eng.cfg.live.idle_minutes = 20
+    round_on = [False]
+    monkeypatch.setattr(eng, "_round_on", lambda: round_on[0])
+    clock = [10_000.0]
+    from types import SimpleNamespace
+    from commentator.engine import live as live_mod
+    monkeypatch.setattr(live_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    eng.live_mirror = Mirror(tmp_path, "bkt", client=FakeS3(), clock=lambda: clock[0])
+
+    eng._live_preroll()                                              # GSPro's setup screen comes up
+    await _until(lambda: calls == ["start"])
+    eng.live_mirror.session, eng.live_mirror.since = "s1", clock[0]
+    watch = asyncio.create_task(eng._live_idle_watch(every=0.01))
+    clock[0] += 30 * 60                                              # half an hour setting it up
+    eng._live_setup_up()
+    await asyncio.sleep(0.05)
+    assert calls == ["start"]                                        # on it all along: a round may follow
+    clock[0] += 4 * 60                                               # left it, no round started
+    await asyncio.sleep(0.05)
+    assert calls == ["start"]
+    clock[0] += 61
+    await _until(lambda: calls == ["start", "stop"])
+    await asyncio.sleep(0.05)
+    assert calls == ["start", "stop"]                                # once
+    eng._live_shot()                                                 # no round: a shot doesn't restart it
+    await asyncio.sleep(0.05)
+    assert calls == ["start", "stop"]
+
+    eng._live_setup_up()                                             # back on the setup screen: on air again
+    await _until(lambda: calls == ["start", "stop", "start"])
+    eng.live_mirror.session, eng.live_mirror.since = "s2", clock[0]
+    eng._live_round_start()                                          # and its round starts
+    round_on[0] = True
+    await _until(lambda: calls == ["start", "stop", "start", "start"])
+    clock[0] += 19 * 60                                              # a round on: the 20-minute rule
+    await asyncio.sleep(0.05)
+    assert calls[-1] == "start"
+    clock[0] += 2 * 60
+    await _until(lambda: calls[-1] == "stop")
+    watch.cancel()
+
+
 def _obs_zip(tmp_path):
     import hashlib
     import io

@@ -8,6 +8,11 @@ from pathlib import Path
 
 from .common import log
 
+# A stream put on air by the setup screen (_live_preroll) with no round started stops this long after
+# the setup screen was last seen (and the last shot): a setup left for the menus, or GSPro closed, isn't
+# a round on its way, and in cloud mode every minute on air counts against the account's allowance.
+PREROLL_IDLE_SECONDS = 5 * 60
+
 
 class LiveMixin:
     """The live stream."""
@@ -115,7 +120,7 @@ class LiveMixin:
 
     def _live_round_start(self) -> None:
         self._live_last_shot, self._live_resume_on_shot = time.monotonic(), False
-        self._live_prerolled = False
+        self._live_prerolled = self._live_preroll_stopped = False
         if not (self._live_on() and self.cfg.live.with_rounds):
             return
         try:
@@ -139,8 +144,17 @@ class LiveMixin:
             return
         if self._live_stop_task and not self._live_stop_task.done():
             self._live_stop_task.cancel()
-        self._live_last_shot, self._live_prerolled = time.monotonic(), True
+        self._live_last_shot = self._live_setup_at = time.monotonic()
+        self._live_prerolled, self._live_preroll_stopped = True, False
         loop.create_task(self._live_call("start"), name="live-preroll")
+
+    def _live_setup_up(self) -> None:
+        """The setup screen is up (each poll that reads its Play button): a round may still follow, so a
+        setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again."""
+        self._live_setup_at = time.monotonic()
+        if self._live_preroll_stopped and not self._round_on():
+            log.info("Live stream: back on the setup screen, on air again")
+            self._live_preroll()
 
     def _live_label(self) -> str | None:
         """The round on the stream, for the Round replays tab: course, then who's playing."""
@@ -192,7 +206,9 @@ class LiveMixin:
         asyncio.get_running_loop().create_task(self._live_call("start"), name="live-resume")
 
     async def _live_idle_watch(self, every: float = 30.0) -> None:
-        """A stream left on, a round abandoned on a hole: off after live.idle_minutes with no shots."""
+        """A stream left on, a round abandoned on a hole: off after live.idle_minutes with no shots. One
+        the setup screen put on air with no round started: off PREROLL_IDLE_SECONDS after that screen
+        was last seen (sooner, should live.idle_minutes be shorter)."""
         while True:
             await asyncio.sleep(every)
             idle = self.cfg.live.idle_minutes * 60
@@ -200,11 +216,21 @@ class LiveMixin:
             session = m.session if m is not None else None
             if not idle or session is None or session == self._live_idle_session:
                 continue
+            now = time.monotonic()
             # From its last shot, or from when it went on air (by hand, long after the last shot).
-            quiet = min(time.monotonic() - self._live_last_shot, m.clock() - m.since)
-            if quiet < idle:
+            quiet = min(now - self._live_last_shot, m.clock() - m.since)
+            preround = self._live_prerolled and not self._round_on()
+            if preround:
+                away = min(now - self._live_setup_at, quiet)
+                if away < min(idle, PREROLL_IDLE_SECONDS):
+                    continue
+                log.info("Live stream: no round started %.0f minutes after the setup screen was left, stopping it",
+                         away / 60)
+                self._live_prerolled, self._live_preroll_stopped = False, True
+            elif quiet < idle:
                 continue
-            log.info("Live stream: no shots for %.0f minutes, stopping it", quiet / 60)
+            else:
+                log.info("Live stream: no shots for %.0f minutes, stopping it", quiet / 60)
             self._live_idle_session = session
             self._live_resume_on_shot = self.cfg.live.with_rounds and self._round_on()
             await self._live_call("stop")

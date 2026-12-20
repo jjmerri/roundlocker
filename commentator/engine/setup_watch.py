@@ -263,6 +263,7 @@ class SetupWatchMixin:
                     self._setup_shown()
                     self._fetch_bookings("setup screen", fresh_within=BOOKINGS_FRESH_SECONDS)
                     self._live_preroll()
+                self._live_setup_up()
                 if roster and roster_course and self._setup_course_moved(roster_course, play_course):
                     # Another course set up: the players read on the last one are only a guess at this
                     # one's (held for the tee) until its PLAYERS tab is read.

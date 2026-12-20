@@ -634,6 +634,9 @@ opening tee shot is on it, however quickly it's hit), or when a round starts, an
 
 - **Idle**: after 20 minutes with no shots (`live.idle_minutes`; 0 for never), a round left on a hole
   or a stream started by hand and forgotten. The round's next shot starts it again.
+- **No round**: a stream the setup screen started, with no round started, stops 5 minutes after the
+  setup screen was last seen with no shot since (Play never pressed, or the setup left for the menus
+  or the range), or after `live.idle_minutes` if that's shorter. Back on the setup screen, it starts again.
 - **Quit** in the tray (once confirmed) stops OBS's output and takes the page off air at once. A booth that crashed
   or was killed can't: while live it refreshes `live/status.json` every 30 seconds, and the page
   shows off air within about 2 minutes of that stopping, rather than a frozen player. A booth
