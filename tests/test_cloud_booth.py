@@ -1712,6 +1712,7 @@ def test_the_first_starts_choice_comes_back_after_a_sign_in_that_didnt_go_throug
 
     tries = []
     monkeypatch.setattr(tray, "sign_in", lambda ui, config: tries.append(config))
+    monkeypatch.setattr(tray, "booth_processes", lambda: [])   # (not this PC's: another test's booth)
     ui = _Ui(picks=[0, 0, None])
     assert tray.choose_mode(ui, tmp_path / "config.yaml") is None
     assert len(tries) == 2 and len(ui.offered) == 3
