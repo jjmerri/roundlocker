@@ -14,6 +14,7 @@ stats page and in the app; "Booth" items only in the app. Plain words, one line 
 - Online play: the booth now calls your online friends' shots too, and keeps their scorecard much closer to GSPro's (gimmes, holes they finish, and skins scoring).
 - A commentary line that has fallen too far behind the play is skipped instead of played late.
 - Windows notifications from the app now say RoundLocker, with its icon, instead of Python.
+- Streaming with the booth? A stream it starts from GSPro's setup screen now goes off air 5 minutes after you leave that screen without starting a round (back on the setup screen, it's on air again). Streams you start yourself aren't affected.
 
 ## 0.1.204
 
