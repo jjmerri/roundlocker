@@ -1384,6 +1384,11 @@ def test_usage_prices_openai_cached_tokens_and_summarizes_voice_cost_and_latency
                                          "output_tokens": 100_000, "service_tier": "default"}) == pytest.approx(2.05)
     # Cache reads: 0.05x input on Opus/Sonnet 5.5, the standard 0.1x elsewhere.
     assert estimate_cost("claude-opus-5-5", {"cache_read_tokens": 1_000_000}) == pytest.approx(0.20)
+    # 5.6 is priced as 5.5, by its Anthropic id and its OpenRouter one (the sim PC's closer and news).
+    assert estimate_cost("claude-opus-5-6", {"cache_read_tokens": 1_000_000}) == pytest.approx(0.20)
+    assert estimate_cost("anthropic/claude-opus-5.6", {"provider": "openrouter", "input_tokens": 1_000_000,
+                                                       "output_tokens": 100_000}) == pytest.approx(6.0)
+    assert estimate_cost("claude-sonnet-5-6", {"output_tokens": 1_000_000}) == pytest.approx(10.0)
     assert estimate_cost("claude-haiku-4-5-20251001", {"cache_read_tokens": 1_000_000}) == pytest.approx(0.10)
     assert tts_cost("gpt-4o-mini-tts", 100, 60) == pytest.approx(0.015)
     assert tts_cost("gpt-4o-mini-tts", 100, 0) == 0 and tts_cost("kokoro", 100, 60) == 0

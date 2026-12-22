@@ -4,6 +4,11 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.206
+
+### Booth
+- Hit a goose? On Hidden Valley's 7th and Kingston Fairways' 15th the booth now has a reaction ready, and on recent versions of those courses it can tell a gosling from an adult. Hidden Valley's 8th has calls for a porta-potty hit too.
+
 ## 0.1.205
 
 ### Stats page

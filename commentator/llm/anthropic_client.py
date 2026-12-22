@@ -11,7 +11,7 @@ from .schema import MAX_UNION_PARAMS, _fit_unions, _union_count
 
 # Models that accept server-side refusal fallbacks. A refused line just means
 # silence here, but the fallback keeps an over-cautious classifier from muting the booth.
-FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-opus-5", "claude-fable-5-1")
+FALLBACK_MODELS = ("claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-5", "claude-fable-5-1")
 
 
 class AnthropicClient(LLMClient):
