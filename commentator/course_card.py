@@ -51,6 +51,7 @@ class CourseCard:
     notes_read: bool = False         # the two above were looked for (load's `notes`, or add_notes)
     path: Path | None = field(default=None, repr=False, compare=False)   # the folder, in its course library
     name_unsure: bool = False   # the name asked for was a near miss, or matched another course as well
+    version: int | None = None   # integer build number when supplied by the course author
 
 
 # The tees coursedetails.txt rates, in its order: the same as the CSV's tee rows.
@@ -277,6 +278,7 @@ def _by_hole(order: list[int | None], cells: list[str]) -> dict[int, int]:
 def _parse_csv(path: Path) -> CourseCard | None:
     name = location = None
     altitude = None
+    version = None
     order: list[int | None] | None = None
     par: dict[int, int] = {}
     index: dict[int, int] = {}
@@ -288,6 +290,8 @@ def _parse_csv(path: Path) -> CourseCard | None:
             name = values[0] if values else None
         elif label == "CourseLocation":
             location = values[0] if values else None
+        elif label == "Version" and values and re.fullmatch(r"[0-9]{1,9}", values[0]):
+            version = int(values[0])
         elif label.startswith("Altitude"):
             # Header reads "(m)(ft)", but GSPro stores feet in the first value (what its UI shows);
             # the second is a bad meters-to-feet conversion of that same number, so ignore it.
@@ -306,7 +310,7 @@ def _parse_csv(path: Path) -> CourseCard | None:
     if not par:
         return None
     return CourseCard(name=name or path.stem, par=par, index=index, location=location,
-                      altitude_ft=altitude, yards=yards)
+                      altitude_ft=altitude, yards=yards, version=version)
 
 
 # ---- the pipe-delimited coursedetails.txt ----------------------------------------------------

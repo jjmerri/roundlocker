@@ -15,7 +15,7 @@ from .common import (
     FILE_END_DUE_S, FILE_LATE_END_S, FILE_SETTLE_S, ROUND_FILE_CHECK_S, ROUND_FILE_RETRY_S, SCREEN_COVERED_S,
     SCREEN_COVER_CHECK_S, _setup_key, log,
 )
-from .. import round_file
+from .. import round_file, scenery
 from ..config import ROUND_STATUS, ROUND_STATUS_CHECK_S, ROUND_STATUS_EVERY_S
 from ..hud import Hud
 from ..models import HoleChangeEvent
@@ -418,8 +418,9 @@ class RoundFileMixin:
             try:
                 self._sync_file_names()
                 self._sync_file_clubs()
+                self._sync_file_scenery(tracks)
             except sqlite3.Error as e:
-                log.debug("Couldn't read the names GSPro's round file gave: %s", e)
+                log.warning("Couldn't sync shots from GSPro's round file: %s", e)
             # (a stroke written, a match taken back, a shot refiled: any can correct a recorded round)
             self._refresh_recorded_stats()
             try:
@@ -437,6 +438,38 @@ class RoundFileMixin:
         except Exception:
             self.store.db.rollback()
             log.exception("Couldn't correct the recorded rounds' stats from GSPro's round file")
+
+    def _scenery_contact(self, t: round_file.Track, r, course: str | None) -> str | None:
+        folder = self._round_course_folder(r)
+        card = r.course_card if r and round_file.folder_is(t.course_key, folder) else None
+        return scenery.contact(t, folder or course, card)
+
+    def _set_scenery_hit(self, rec: ShotRecord, hit: bool) -> None:
+        if rec.scenery_hit == hit:
+            return
+        if rec.inferred_tree_hits is not None:
+            self.store.set_tree_hits(rec.shot_id, rec.inferred_tree_hits - int(hit))
+        rec.scenery_hit = hit
+
+    def _sync_file_scenery(self, tracks: list[round_file.Track]) -> None:
+        """A match after the handler has returned still corrects the shot, never queues a call."""
+        r = self.round
+        recs = {x.shot_id: x for x in self.state.shots if x.round_id == (r.id if r else None)
+                and not x.online and x.shot_id is not None}
+        if not recs:
+            return
+        course = r.course if r else self.current_course
+        contacts = {t.shot_id for t in tracks if self._scenery_contact(t, r, course)}
+        previous = {i for i, rec in recs.items() if rec.scenery_hit}
+        if not contacts and not previous:
+            return
+        matches = self.store.tracked_shots(t.shot_id for t in tracks)
+        for gid, i in matches.items():
+            if i in recs:
+                self._set_scenery_hit(recs[i], gid in contacts and not recs[i].shot.is_putt)
+        for i in previous.difference(matches.values()):
+            if self.store._track(i) is None:
+                self._set_scenery_hit(recs[i], False)
 
     def _sync_file_names(self) -> None:
         """The live round's shots the booth recorded blind take the player, hole and stroke number the store

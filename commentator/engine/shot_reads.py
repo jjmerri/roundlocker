@@ -94,7 +94,7 @@ class ShotReadsMixin:
         shot that landed near the pin can be leveled (see correct_for_elevation)."""
         base, carry, course, vla = args
         game, rest_rise = rec.carry_game, None
-        if game is None or rec.shot.is_putt:   # (GSPro's round file may since have called it a putt)
+        if game is None or rec.shot.is_putt or rec.scenery_hit:
             return
         if (r := self.round) is not None and rec.round_id == r.id and r.course:
             course = r.course   # (a drive struck before its round started, since adopted: the round's)

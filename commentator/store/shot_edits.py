@@ -26,6 +26,11 @@ class ShotEditsMixin:
                             " (is_putt = 0 OR ?)", (shot_id, full))
             self.db.commit()
 
+    def set_tree_hits(self, shot_id: int | None, count: int) -> None:
+        if shot_id is not None:
+            self.db.execute("UPDATE shots SET tree_hits = ? WHERE id = ?", (count or None, shot_id))
+            self.db.commit()
+
     def set_shot_result(self, shot_id: int | None, *, finish_yards: float | None = None,
                         outcome: str | None = None) -> None:
         """Fill in a shot's finishing distance and holed/conceded outcome, known only once the ball

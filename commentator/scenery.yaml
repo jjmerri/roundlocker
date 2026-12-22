@@ -1,0 +1,104 @@
+# Match currentRound.dat CourseKey (exact except case), one-based hole and
+# activeShot.sd.TDmaterial. Boxes are inclusive [min XYZ, max XYZ] in Unity
+# metres, Y up. Use the first touchdown, not the ball's resting position.
+# To reuse a call, append a target. Check that no other collider or ground
+# with the same material intersects its boxes. First matching event wins.
+version: 1
+events:
+  adult_goose:
+    # min_version is the first scorecard build with separate solid materials.
+    # Only the solid counts, not a flyby, proximity trigger or animation.
+    targets:
+      - &hidden7
+        courses: [HiddenValley, Hidden Valley, Hidden Valley Championship Course]
+        min_version: 16
+        hole: 7
+        material: 3  # deep rough
+        boxes:
+          - [[1015.6, 27.2, 713.4], [1024.5, 29.4, 726.3]]
+          - [[1025.4, 27.4, 712.9], [1034.3, 29.8, 725.8]]
+      - &kingston15
+        courses: [KingstonFairways, Kingston Fairways]
+        min_version: 28
+        hole: 15
+        material: 3
+        # Follow the bank path without including the real deep rough to its west.
+        boxes:
+          - [[770.3, 9.9, 621.0], [778.1, 11.9, 633.1]]
+          - [[769.6, 9.9, 623.5], [770.3, 11.9, 633.1]]
+          - [[768.7, 9.9, 625.6], [769.6, 11.9, 633.1]]
+          - [[766.6, 9.9, 628.0], [768.7, 11.9, 633.1]]
+      - &kingston18
+        courses: [KingstonFairways, Kingston Fairways]
+        min_version: 28
+        hole: 18
+        material: 3
+        boxes:
+          - [[590.2, 8.4, 1226.0], [601.7, 10.9, 1237.7]]
+    lines:
+      en:
+        - "That's the big goose. The one I specifically wouldn't have picked a fight with."
+        - "Caught one of the parents. There goes our invitation to the pond."
+        - "Off the big goose. I'd concede the next putt and keep walking."
+        - "That's a full-grown goose. You can go get that ball. I'll watch the bags."
+        - "One of the parents got in the way. That's a tough crowd to play through."
+        - "Right off the big one. I'd be measuring the distance back to the clubhouse."
+        - "That's an adult goose. The kids have just learned a few new honks."
+        - "Caught the big goose. You might want to back the cart in for a quick getaway."
+        - "Off one of the parents. I don't think a signed glove is going to cut it."
+        - "That's the big one. Suddenly that putter looks awfully short for protection."
+  gosling:
+    # Same moving families, pine straw (16) on the goslings' bodies and necks.
+    targets:
+      - {<<: *hidden7, material: 16}
+      - {<<: *kingston15, material: 16}
+      - {<<: *kingston18, material: 16}
+    lines:
+      en:
+        - "Oh, not the little one. Whatever you do, don't make eye contact with the parents."
+        - "That's a gosling. I'd start the cart and leave it running."
+        - "Caught the baby goose. I'd keep one eye on the ball and the other on Mom."
+        - "Of all the things to hit out here, you found the one still wearing fuzz."
+        - "That's the little one. I'd take a drop about two towns over."
+        - "Right off a gosling. Please direct all complaints to the person holding the club."
+        - "You got the baby. I'm going to stand over here and pretend we just met."
+        - "That's a gosling. The next shot is going to be under considerable parental pressure."
+        - "Caught the little fluffball. I hope you can run in those shoes."
+        - "Off the little one. Might be a good time to practice that duck hook. Mostly the duck."
+  goose:
+    # Earlier builds used deep rough for both ages. Stay neutral without a trusted version.
+    targets:
+      - {<<: *hidden7, min_version: null}
+      - {<<: *kingston15, min_version: null}
+      - {<<: *kingston18, min_version: null}
+    lines:
+      en:
+        - "That's a goose. I'm afraid it doesn't go down as a birdie."
+        - "Right off a goose. The gallery is getting quite vocal."
+        - "Caught a goose there. I'd let that group play through."
+        - "That's one way to get a whole flock to learn your name."
+        - "A little contact with the local air traffic."
+        - "Off a goose. Good luck getting a ruling from that bunch."
+        - "The geese would like a word. Actually, it's the same word, over and over."
+        - "Found a goose. I'd send the caddie up to get that one."
+        - "There's a goose with a fairly strong opinion about that swing."
+        - "Right into the flock. Suddenly the walk to the ball looks a lot longer."
+  porta_potty:
+    targets:
+      - courses: [HiddenValley, Hidden Valley, Hidden Valley Championship Course]
+        hole: 8
+        material: 22  # timber, measured on the cabin face
+        boxes:
+          - [[881.1, 28.6, 574.1], [882.9, 31.05, 575.9]]
+    lines:
+      en:
+        - "Oh, that poor guy. He sat down to take a dump and now he's got a gallery."
+        - "That scorecard was reading material a second ago. Now it's the only privacy he's got."
+        - "Somebody get that door. He can't reach it with his pants around his ankles."
+        - "Bit late to yell fore. The gentleman on the toilet is halfway through a number two."
+        - "That's the porta-potty. If he was having any trouble going, that ought to do it."
+        - "Let's go back to the blimp. The man on the toilet has had enough close-ups."
+        - "He's sitting there with his pants around his ankles and he's still got a better lie."
+        - "The man on the throne is entitled to relief. Preferably behind a closed door."
+        - "He's got a scorecard in both hands. How's he supposed to shut the door, let alone wipe?"
+        - "Right off the porta-potty. Let the man finish wiping before you ask if he saw where it went."

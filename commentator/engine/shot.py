@@ -13,7 +13,7 @@ from .common import (
     BANTER_WAIT_SECONDS, FLIGHT_CALL_LATE_SECONDS, SHORT_GAME_YARDS, _CUP_FACTS, _conceded_hole_fact, _feet_text,
     _great_shot_fact, _hole_key, _lie_family, _short_miss_fact, _tile_yards, file_putt_outcome, log,
 )
-from .. import canned, carry_estimate, club_fields, round_file
+from .. import canned, carry_estimate, club_fields, round_file, scenery
 from ..facts import (
     SCORE_NAMES, WRONG_GREEN_YARDS, club_delivery_facts, club_delivery_notable, club_name, gimme_edge,
     green_chip_fact, history_facts, is_chip, lie_cost_fact, moment_facts, shot_facts, to_yards, wrong_green_fact,
@@ -738,11 +738,18 @@ class ShotMixin:
             before = replace(before, shot_number=screen_before.shot_number, gspro_shot=screen_before.gspro_shot)
             hud = replace(hud, shot_number=screen_before.shot_number)
         fire0 = self.gspro.fire_of(fires0, impact)
-        # GSPro's carry ends where the ball first met something: wood well short of the full carry stood up.
-        wood_tree = self.gspro.tree_wood(fire0, carry_game, carry_flat or self._raw_yards(shot))
-        tree_hits = len(self.gspro.fire_info(fire0).get("leaves") or ()) + wood_tree
         if screen_club is not None and file_ours:   # (a hole-out copy may have come in since)
             file_track = self._file_track_of(player, None, impact, file_track.shot_id) or file_track
+        # The round's course, fixed at its start: the hole box's read each hole can be cut short.
+        shot_course = (r.course if r is not None else None) or self.current_course
+
+        contact = self._scenery_contact(file_track, shot_round, shot_course) \
+            if file_track and file_ours and not remote and not shot.is_putt else None
+        # GSPro's carry ends where the ball first met something: wood well short of the full carry stood up.
+        inferred_tree = self.gspro.tree_wood(fire0, carry_game, carry_flat or self._raw_yards(shot))
+        wood_tree = inferred_tree and not contact
+        leaf_hits = len(self.gspro.fire_info(fire0).get("leaves") or ())
+        tree_hits = leaf_hits + wood_tree
 
         def take_back() -> None:
             """The club GSPro's round file filled (club_fix) back to the screen's, or the putter GSPro's log
@@ -794,6 +801,7 @@ class ShotMixin:
             round_id=r.id if r else None, hole_seq=round_hole, par=shot_par,
             lie_before=before.lie, shot_number=before.shot_number, to_pin_before=before.to_pin,
             carry_game=carry_game, impact_seq=my_seq, impact_at=file_since, online=remote,
+            inferred_tree_hits=leaf_hits + 1 if inferred_tree else None, scenery_hit=bool(contact),
         )
         if idx is not None and (log_hole := impact_snap[1].get(idx)) is not None \
                 and not self._log_hole_finished(idx, log_hole, impact_snap):
@@ -837,8 +845,6 @@ class ShotMixin:
                 self._correct_last_finish(idx, impact_snap, before.lie, shot_hole, before.shot_number, fmt)
         if r is not None and not r.ended:   # a shot of no round (or an ended one) says nothing of the next
             self._note_tournament(r)
-        # The round's course, fixed at its start: the hole box's read each hole can be cut short.
-        shot_course = (r.course if r is not None else None) or self.current_course
         # The screen's club, and putt or not, with its fields unfiltered: GSPro's go on with the stroke's
         # pin, which keeps the screen's to go back to. GSPro's log's call, when it came only after the club
         # was filled: a putter it called is the putter's.
@@ -913,7 +919,9 @@ class ShotMixin:
         # The carry check reads the shot's record (its lie, hole, stroke and game carry) when it's made, so
         # what GSPro's round file or a late read corrects on it since counts.
         check = None
-        if tree_hits and not shot.is_putt:
+        if contact:
+            log.info("%s first contact with %s: its carry isn't checked", tag, contact)
+        elif tree_hits and not shot.is_putt:
             log.info("%s hit a tree %s time(s) in flight: its carry isn't checked", tag, tree_hits)
         elif not shot.is_putt:
             check = (("gspro", carry_flat) if carry_flat else ("lm", self._raw_yards(shot))) + (shot_course, check_vla)
@@ -976,13 +984,8 @@ class ShotMixin:
             tags = [*tags, "green_chip"]
         if replay_facts:
             score = max(score, c.interest_threshold)   # the mulligan gets its word
-        if kick := await self._kick_facts(fire, hud.lie, shot.is_putt, wood_tree=wood_tree,
-                                          track=file_track if file_ours else None):
-            score = max(score, c.interest_threshold)   # a bounce off the cart path or rocks gets its word
-            replay_facts = replay_facts + kick
-        if tree := self._tree_facts(fire, shot, impact, tag, wood_tree):
-            score = max(score, c.interest_threshold)   # a ball knocked down by a tree gets its word
-            replay_facts = replay_facts + tree
+        kick = await self._kick_facts(fire, hud.lie, shot.is_putt, wood_tree=inferred_tree,
+                                      track=file_track if file_ours else None)
         if penalty_facts:
             score = max(score, c.interest_threshold)   # out of bounds gets its word
             replay_facts = replay_facts + penalty_facts
@@ -1277,6 +1280,32 @@ class ShotMixin:
                     tags.append("wrong_green")
                     log.info("%s finished on the wrong green, %.0f yards from the pin", tag, finish)
 
+        def file_now() -> round_file.Track | None:
+            """The stroke as GSPro's round file has it now: it can confirm a pick-up or a penalty after
+            this handler read it. One it had none for, the file's watcher may have matched since."""
+            if file_track is not None:
+                return self._file_track_of(player, None, impact, file_track.shot_id) or file_track
+            gid = (tr := self.store._track(rec.shot_id)) is not None and tr["gspro_shot_id"]
+            if not gid and end_track is not None:
+                gid = end_track.shot_id
+            return gid and self._file_track_of(player, None, impact, gid) or end_track
+
+        def confirm_contact() -> str | None:
+            """A late match can disprove a wood-tree guess even when no reaction will air."""
+            if remote or shot.is_putt or not file_ours or (file_track is None and self._round_watch is None):
+                return None
+            t = file_now()
+            if t is None:
+                return None
+            confirmed = self._scenery_contact(t, shot_round, shot_course)
+            if confirmed and (t.shot_id in round_file.untracked(self._file_entries, self._file_tracks)
+                              or file_track is not None and self._file_pins.get(t.shot_id) != shot_id
+                              or not self._file_ours(t, shot_round, tag, shot_course)):
+                confirmed = None
+            self._set_scenery_hit(rec, bool(confirmed))
+            return confirmed
+
+        confirmed = confirm_contact()
         # How the ball met the cup counts toward today's tally even when no reaction airs below.
         rec.cup = self.gspro.cup_of(fire)
         # The early splash (above) already aired and was the call for this shot; the shot has now been
@@ -1296,6 +1325,7 @@ class ShotMixin:
             else:
                 waited = time.monotonic()
                 aired_out = await self.speech.wait_banter(BANTER_WAIT_SECONDS)
+                confirmed = confirm_contact()
                 log.info("%s the call waited %.1fs for the aside to finish", tag, time.monotonic() - waited)
                 if not aired_out:
                     log.info("%s reaction skipped: something else cut the aside off and took the air", tag)
@@ -1306,16 +1336,6 @@ class ShotMixin:
                 if self._banter_held():
                     log.info("%s reaction skipped: the chat take held the air past the wait", tag)
                     return
-
-        def file_now() -> round_file.Track | None:
-            """The stroke as GSPro's round file has it now: it can confirm a pick-up or a penalty after
-            this handler read it. One it had none for, the file's watcher may have matched since."""
-            if file_track is not None:
-                return self._file_track_of(player, None, impact, file_track.shot_id) or file_track
-            gid = (tr := self.store._track(rec.shot_id)) is not None and tr["gspro_shot_id"]
-            if not gid and end_track is not None:
-                gid = end_track.shot_id
-            return gid and self._file_track_of(player, None, impact, gid) or end_track
 
         def file_picked() -> bool:
             """The hole picked up at the maximum where this stroke left it."""
@@ -1420,6 +1440,36 @@ class ShotMixin:
                      "ready" if audio is not None else "voiced now", time.monotonic() - impact, text)
             return
 
+        def scenery_call() -> str | None:
+            """Replace the ordinary reaction, never a penalty, replay or the end of the hole."""
+            if not confirmed or not self.commentary_on or self.speech is None or must or rec.cup:
+                return None
+            if full_result in ("holed", "conceded") or set(tags) & canned.PENALTY_TAGS:
+                return None
+            t = file_now()
+            if not t or t.penalty or t.dropped or t.holed or t.in_cup or file_picked():
+                return None
+            if self.gspro.fire_info(fire).get("penalty_strokes") or self._shot_wet(player, since=impact, fire=fire) \
+                    or canned.lie(rest_lie()) in ("water", "out of bounds"):
+                return None
+            if reconciled():
+                return None
+            calls = scenery.calls(confirmed, c.language)
+            return self.rng.choice(calls) if calls else None
+
+        if text := scenery_call():
+            if self._banter_on():
+                self.speech.interrupt()
+            self._air_lines("shot", [Line(speaker=self.speakers[0], text=text)], shot_id)
+            log.info("%s scenery call (%s): %r", tag, confirmed, text)
+            return
+
+        if kick and not confirmed:
+            score = max(score, c.interest_threshold)   # a bounce off the cart path or rocks gets its word
+            replay_facts = replay_facts + kick
+        if tree := self._tree_facts(fire, shot, impact, tag, inferred_tree and not confirmed):
+            score = max(score, c.interest_threshold)   # a ball knocked down by a tree gets its word
+            replay_facts = replay_facts + tree
         notable = score >= c.interest_threshold
         # An ordinary full shot is a quiet moment a prepared golf-world aside can follow, once its call
         # (if any) is done. Not a putt: the next putt, or the hole's wrap, is right behind it.
