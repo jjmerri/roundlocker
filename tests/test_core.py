@@ -2160,7 +2160,8 @@ def _rec(round_id, hole_seq, n, lie="fairway", game=240.0):
     from types import SimpleNamespace
 
     return SimpleNamespace(player="Mike", round_id=round_id, hole_seq=hole_seq, hole=f"Hole {hole_seq}",
-                           shot_number=n, lie_before=lie, carry_game=game, shot=SimpleNamespace(is_putt=False))
+                           shot_number=n, lie_before=lie, carry_game=game, shot=SimpleNamespace(is_putt=False),
+                           scenery_hit=False)
 
 
 def test_a_live_shot_is_checked_with_its_landing_height_from_the_next_stroke():
@@ -2706,6 +2707,174 @@ def _file_engine(tmp_path, frames):
                live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=None, screen=Screen())
     e._round_watch, e._round_watch_shared = RoundFileWatch(str(tmp_path)), True   # (not moved to GSPro's folder)
     return e, count
+
+
+@pytest.mark.parametrize("course,hole,material,point,expected", [
+    ("HiddenValley", 8, 22, (882.2494, 28.91925, 574.4576), "porta_potty"),
+    ("HiddenValley", 8, 3, (884.1214, 28.65025, 575.5346), None),  # the deliberate miss
+    ("HiddenValley", 8, 22, (884.1214, 28.65025, 575.5346), None),  # wood outside the cabin
+    ("HiddenValley", 8, 22, (882.25, 32, 574.46), None),
+    ("HiddenValley", 8, None, (882.25, 28.92, 574.46), None),
+    ("HiddenValley", 7, 22, (882.25, 28.92, 574.46), None),
+    ("HiddenValley_Par3", 8, 22, (882.25, 28.92, 574.46), None),
+    (None, 8, 22, (882.25, 28.92, 574.46), None),
+    ("HiddenValley", 7, 2, (1019.84955, 28.19436, 714.8856), None),  # fairway among the geese
+    ("HiddenValley", 7, 3, (1020, 28.55, 716), "goose"),
+    ("HiddenValley", 7, 3, (1029.8, 28, 724), "goose"),
+    ("Kingston Fairways", 15, 3, (773.6, 10.5, 623.6), "goose"),
+    ("Kingston Fairways", 15, 3, (769.5, 10.2, 622), None),  # actual deep rough beside the flock
+    ("kingstonfairways", 18, 3, (594.6, 9.3, 1235.6), "goose"),
+])
+def test_scenery_requires_the_targets_first_touchdown(course, hole, material, point, expected):
+    from commentator import round_file, scenery
+
+    entry = dict(_round_entry(1, 46.38, hole=hole - 1), CourseKey=course)
+    sd = entry["activeShot"]["sd"]
+    sd.update(tdpoint=dict(zip("xyz", point)), TDmaterial=material)
+    track, = round_file.tracks([entry])
+    assert scenery.contact(track) == expected
+    assert scenery.contact(replace(track, land=None, end=point)) is None
+
+
+@pytest.mark.parametrize("folder,version,hole,point", [
+    ("HiddenValley", 16, 7, (1020, 28.4, 716)),
+    ("KingstonFairways", 28, 15, (773.6, 10.4, 623.6)),
+    ("KingstonFairways", 28, 18, (594.6, 9.2, 1235.6)),
+])
+def test_bird_age_requires_a_matching_split_material_course(tmp_path, folder, version, hole, point):
+    from commentator import course_card, round_file, scenery
+
+    path = tmp_path / folder
+    path.mkdir()
+    (path / f"{folder}.gspcrse.csv").write_text(
+        f"CourseName\t{folder}\nVersion\t{version}\nHOLE\t{hole}\nPar\t4\n", encoding="utf-8")
+    card = course_card.load(tmp_path, folder, notes=False)
+    entry = dict(_round_entry(1, 80, hole=hole - 1), CourseKey=folder)
+    entry["activeShot"]["sd"].update(tdpoint=dict(zip("xyz", point)), TDmaterial=3)
+    adult, = round_file.tracks([entry])
+    young = replace(adult, landed_code=16)
+    assert scenery.contact(adult, folder, card) == "adult_goose"
+    assert scenery.contact(young, folder, card) == "gosling"
+    assert scenery.contact(replace(young, landed_code=2), folder, card) is None
+    assert scenery.contact(replace(young, land=(770, 10, 621)), folder, card) is None
+    for uncertain in (None, replace(card, version=version - 1), replace(card, folder="Other"),
+                      replace(card, name_unsure=True)):
+        assert scenery.contact(adult, folder, uncertain) == "goose"
+        assert scenery.contact(young, folder, uncertain) is None
+
+
+@pytest.mark.parametrize("material,event", [(3, "adult_goose"), (16, "gosling"), (3, "goose")])
+async def test_a_split_flock_airs_only_the_matching_birds_call(tmp_path, monkeypatch, material, event):
+    from commentator import round_file, scenery
+    from commentator.course_card import CourseCard
+    from commentator.models import ShotEvent
+    from commentator.round import Round
+
+    e = _mini_engine(tmp_path)
+    e.speech = SpeechQueue(e.cfg, ConsoleTTS())
+    e.round = Round(league=e.league, gspro_players=["Dan"], course="Kingston Fairways", scheduled_format=None,
+                    holes=18, start_hole=15, is_league=False)
+    e.round.course_card = CourseCard("Kingston Fairways", {15: 4}, {}, folder="KingstonFairways", version=28)
+    if event == "goose":
+        e.round.loaded_folder = "KingstonCopy"
+        e.gspro.mismatched_folders.add("kingstoncopy")
+    e.state.current_hole = "Hole 15, par 4"
+    entry = dict(_round_entry(1, 80, hole=14), CourseKey="KingstonFairways")
+    entry["activeShot"]["sd"].update(tdpoint=dict(x=773.6, y=10.4, z=623.6), TDmaterial=material)
+    track, = round_file.tracks([entry])
+
+    async def at_rest(*args, **kwargs):
+        return Hud(lie="rough"), True, track, {}
+
+    monkeypatch.setattr(e, "_wait_for_file", at_rest)
+    spoken = []
+    monkeypatch.setattr(e.speech, "say", lambda lines, **kwargs: spoken.extend(line.text for line in lines))
+    await e.handle_shot(ShotEvent(shot=Shot(ball_speed=80, vla=20, carry=100), player_hint="Dan",
+                                  landed=True, round_shot_id=track.shot_id))
+    assert len(spoken) == 1 and spoken[0] in scenery.calls(event, "en")
+
+
+@pytest.mark.parametrize("case", ["hit", "late wood", "late", "stale", "miss", "withdrawn", "penalty", "holed",
+                                  "other course", "off air", "other language"])
+async def test_scenery_replaces_one_local_shot_reaction(tmp_path, monkeypatch, case):
+    from commentator import round_file, scenery
+    from commentator.models import ShotEvent
+
+    e = _mini_engine(tmp_path)
+    e.speech = SpeechQueue(e.cfg, ConsoleTTS())
+    e.cfg.commentary.routine_comment_rate = 0
+    e.commentary_on = case != "off air"
+    if case == "other language":
+        e.cfg.commentary.language = "fr"
+    e.current_course = "Other Links" if case == "other course" else "Hidden Valley Championship Course"
+    entry = dict(_round_entry(1, 46.38, hole=7), CourseKey="HiddenValley")
+    entry["activeShot"]["sd"].update(tdpoint=dict(x=882.2324, y=28.9204, z=574.4514), TDmaterial=22)
+    track, = round_file.tracks([entry])
+
+    async def at_rest(*args, **kwargs):
+        if case in ("late", "late wood", "stale", "other language"):
+            track.landed_code = None
+        return Hud(lie="rough"), True, track, {}
+
+    async def settle():
+        if case == "stale":
+            e._shot_seq += 1
+        if case == "withdrawn":
+            e._file_entries = [dict(entry, ShotResult=1)]
+            e._file_tracks = round_file.tracks(e._file_entries)
+        track.landed_code = 2 if case == "miss" else 22
+        track.penalty = case == "penalty"
+        track.in_cup = track.dropped = case == "holed"
+
+    monkeypatch.setattr(e, "_wait_for_file", at_rest)
+    monkeypatch.setattr(e, "_file_settle", settle)
+    monkeypatch.setattr(e.gspro, "tree_wood", lambda *args: case != "late")
+    pool = scenery.calls("porta_potty", "en")
+    choose = e.rng.choice
+    monkeypatch.setattr(e.rng, "choice", lambda options: options[-1] if options == pool else choose(options))
+    spoken = []
+    monkeypatch.setattr(e.speech, "say", lambda lines, **kwargs: spoken.extend(line.text for line in lines))
+    await e.handle_shot(ShotEvent(shot=Shot(ball_speed=46.38, vla=15, carry=50), player_hint="Dan",
+                                  landed=True, round_shot_id=track.shot_id))
+    if case in ("hit", "late", "late wood"):
+        assert spoken == [pool[-1]]
+        assert not e.live_llm.prompts
+        assert e.store.db.execute("SELECT tree_hits FROM shots").fetchone()[0] is None
+        assert e.state.shots[-1].scenery_hit
+    else:
+        assert not set(spoken).intersection(pool)
+    if case in ("stale", "other language"):
+        assert e.store.db.execute("SELECT tree_hits FROM shots").fetchone()[0] is None
+        assert "wood of a tree" not in str(e.live_llm.prompts)
+
+
+async def test_scenery_matched_after_the_reaction_corrects_only_the_inferred_tree(tmp_path, monkeypatch):
+    from commentator import round_file
+    from commentator.models import ShotEvent
+
+    e = _mini_engine(tmp_path)
+    e.speech = SpeechQueue(e.cfg, ConsoleTTS())
+    e.current_course = "Hidden Valley Championship Course"
+    entry = dict(_round_entry(1, 46.38, hole=7), CourseKey="HiddenValley")
+    entry["activeShot"]["sd"].update(tdpoint=dict(x=882.2324, y=28.9204, z=574.4514), TDmaterial=22)
+    track, = round_file.tracks([entry])
+
+    async def at_rest(*args, **kwargs):
+        return Hud(lie="rough"), True, replace(track, landed_code=None), {}
+
+    monkeypatch.setattr(e, "_wait_for_file", at_rest)
+    monkeypatch.setattr(e.gspro, "tree_wood", lambda *args: True)
+    await e.handle_shot(ShotEvent(shot=Shot(ball_speed=46.38, vla=15, carry=50), player_hint="Dan",
+                                  landed=True, round_shot_id=track.shot_id))
+    rec = e.state.shots[-1]
+    assert e.store.db.execute("SELECT tree_hits FROM shots").fetchone()[0] == 1
+    e.store.apply_round_file([track], now=time.time(), pinned=e._file_pins)
+    e._sync_file_scenery([track])
+    assert e.store.db.execute("SELECT tree_hits FROM shots").fetchone()[0] is None
+    assert rec.scenery_hit
+    e._sync_file_scenery([replace(track, landed_code=2)])
+    assert e.store.db.execute("SELECT tree_hits FROM shots").fetchone()[0] == 1
+    assert not rec.scenery_hit
 
 
 async def _watching(e):

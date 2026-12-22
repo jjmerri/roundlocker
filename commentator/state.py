@@ -41,6 +41,8 @@ class ShotRecord:
     rest_lie: str | None = None
     synced: bool = False
     online: bool = False   # an online player's (on their own PC): GSPro's log has none of their score lines
+    inferred_tree_hits: int | None = None   # leaves plus one tentative wood hit, if any
+    scenery_hit: bool = False   # first touchdown identified as scenery, not a tree or a normal carry
 
 
 class RecentLines(deque):
