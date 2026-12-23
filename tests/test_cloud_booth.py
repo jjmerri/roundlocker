@@ -1722,7 +1722,7 @@ def test_the_first_starts_choice_comes_back_after_a_sign_in_that_didnt_go_throug
     assert tray.choose_mode(_Ui(picks=[1]), tmp_path / "config.yaml") == "self" and len(tries) == 2
 
 
-def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, api, monkeypatch):
+def test_switching_to_cloud_or_signing_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, api, monkeypatch):
     from commentator import appdir, tray
     from commentator.config import load_config
 
@@ -1732,9 +1732,9 @@ def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, a
 
     def shown(t):
         items = list(t.menu().items)
-        return [i.text for i in items if i.visible and ("Sign" in str(i.text) or i.text == tray.FINISH_SWITCH)]
+        return [i.text for i in items if i.visible and (str(i.text).startswith(("Sign", "Switch to")) or i.text == tray.FINISH_SWITCH)]
     plain = tray.Tray(home, load_config(home / "config.yaml"))
-    assert shown(plain) == ["Sign in to RoundLocker Cloud..."]
+    assert shown(plain) == ["Switch to RoundLocker Cloud..."]
     plain.switching = True
     assert shown(plain) == [tray.FINISH_SWITCH]
     t, _ = _tray(api, monkeypatch)
@@ -1745,7 +1745,7 @@ def test_signing_in_or_out_shows_in_the_tray_menu_only_with_cloud_on(tmp_path, a
     monkeypatch.setenv(cloud.PREVIEW_ENV, "1")   # (from its .env: a restart wouldn't see it)
     assert shown(plain) == []
     monkeypatch.setattr(appdir, "STARTED_ENV", {cloud.PREVIEW_ENV: "1"})
-    assert shown(plain) == ["Sign in to RoundLocker Cloud..."]
+    assert shown(plain) == ["Switch to RoundLocker Cloud..."]
 
 
 def test_sign_out_offer_says_which_rounds_waiting_wont_send():

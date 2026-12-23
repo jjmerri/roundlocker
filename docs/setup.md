@@ -46,7 +46,7 @@ code, run it from a clone:
    settings (the rest are on the website).
    Pairing does not change the self-hosted configuration.
 
-   To pair, choose **Sign in to RoundLocker Cloud...** in the tray (a fresh install asks first
+   To pair, choose **Switch to RoundLocker Cloud...** in the tray (a fresh install asks first
    whether to use RoundLocker Cloud or run self-hosted). It shows a code and this PC's fingerprint and
    opens the site, where the account's owner approves the PC. **Sign out of RoundLocker Cloud...**
    removes the PC from the account; it offers **Sign out anyway** when rounds aren't uploaded yet or

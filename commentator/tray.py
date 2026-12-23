@@ -2240,7 +2240,7 @@ class Tray:
             item("Create a problem report", safe(self.problem_report)),
             sep,
             item("Settings...", safe(self.settings)),
-            item("Sign in to RoundLocker Cloud...", safe(self.sign_in),
+            item("Switch to RoundLocker Cloud...", safe(self.sign_in),
                  visible=lambda _: self.cloud is None and cloud_switchable() and not self.switching),
             item("Sign out of RoundLocker Cloud...", safe(self.sign_out),
                  visible=lambda _: self.cloud is not None and not self.switching),

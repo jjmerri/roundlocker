@@ -132,7 +132,7 @@ voices selected in the booth settings; no provider keys are needed. With the boo
 opener from GSPro's setup screen" on (the default here; it's off by default self-hosted), starting a round from GSPro's setup screen, with its players read there, buys the opening hole as the course loads (charged even if you back out), so the opener
 plays over the load; any other hole is charged once GSPro accepts a stroke on it. If there's no allowance for the
 next hole, the tray explains why commentary is quiet and shots keep recording. An already admitted
-hole can finish. Sign in to RoundLocker Cloud, or out, from the tray; RoundLocker restarts itself to
+hole can finish. Switch to RoundLocker Cloud, or sign out of it, from the tray; RoundLocker restarts itself to
 switch, between rounds with the live stream off. Unpaired, the self-hosted
 providers, fallbacks and settings are unchanged. See [Models and voices](docs/booth.md#models-and-voices).
 
