@@ -4,6 +4,11 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.207
+
+### Stats page
+- The "Next shot" and "Previous shot" buttons on round videos and highlight reels now update the page's link, so you can copy it to share that exact shot.
+
 ## 0.1.206
 
 ### Booth

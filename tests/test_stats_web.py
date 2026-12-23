@@ -2250,6 +2250,33 @@ def test_the_pages_watch_links_and_next_shot_go_to_a_second_before_each_swing_sh
     assert got == [{"session": "s", "at": 14}, [14, 34, 35], [[14, None], [34, None], [34, None], [34, 14], [None, 34]]]
 
 
+def test_the_pages_next_and_previous_shot_put_the_shot_in_the_link():
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("needs node")
+    page = (Path(__file__).parent.parent / "commentator" / "stats_web.html").read_text(encoding="utf-8")
+    fns = (re.search(r"\nfunction hashFor\(.*?\n}\n", page, re.S).group(0)
+           + re.search(r"\nlet shownHash = .*?\nfunction writeHash\(.*?\n}\n", page, re.S).group(0)
+           + re.search(r"\nfunction goShot\(.*?\n}\n", page, re.S).group(0))
+    script = ("const state = { tab: 'vods', me: '', ctx: '', vod: { session: 's1', at: 0 } };"
+              "const entries = []; let hash = '#vods?vod=s1';"
+              "const location = { get hash() { return hash; } };"
+              "const history = { state: null, replaceState: (_, __, h) => { hash = h; entries.push(h); } };"
+              + fns +
+              "const me = { video: { currentTime: 0, play: async () => {} } }; let player = me;"
+              "goShot(me, 34.7); const a = location.hash; goShot(me, 14); const b = location.hash;"
+              "goShot(me, undefined); state.tab = 'live'; goShot(me, 50);"
+              "console.log(JSON.stringify([a, b, location.hash, entries.length, me.video.currentTime]));")
+    got = json.loads(subprocess.run([node], input=script, capture_output=True, encoding="utf-8", check=True).stdout)
+    # Each jump rewrites the link in place (no Back entry per shot); nothing off the replays tab.
+    assert got == ["#vods?vod=s1&at=34", "#vods?vod=s1&at=14", "#vods?vod=s1&at=14", 2, 50]
+
+
 def test_an_alerts_watch_link_plays_its_shot_once_the_videos_are_known():
     import re
     import shutil
