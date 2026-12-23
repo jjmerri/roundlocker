@@ -2561,6 +2561,11 @@ function goShot(me, t) {
   if (t === undefined) return;
   me.video.currentTime = t;
   me.video.play().catch(() => {});
+  // The link follows, so it can be copied to share that shot (whole seconds, never past its start).
+  if (player === me && state.tab === "vods" && state.vod && !state.vod.recap) {
+    state.vod.at = Math.floor(t);
+    writeHash();
+  }
 }
 // Double-tap the right of a video for SKIP seconds on, the left for back; each tap more, as many again.
 const SKIP = 5;
