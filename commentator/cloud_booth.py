@@ -193,7 +193,7 @@ def start(cfg: Any, prof: cloud.Profile | None = None,
           where: Callable[[], tuple[int, int, int, int]] | None = None,
           on_sent: Callable[[], None] | None = None) -> asyncio.Task | None:
     """As the booth runs (not a replay), in the cloud profile it started in (`prof`, else
-    cloud.startup): the upload loop, and beside it a venue bay's claim cards (cloud_cards; `where`
+    cloud.startup): the upload loop, and beside it the round card (cloud_cards; `where`
     gives GSPro's monitor, for where they're drawn). `on_sent`: called (on the loop) after a try that
     sent rounds. None otherwise, and when the API no longer accepts the pairing (the tray is told why:
     rounds are kept in the profile)."""
@@ -211,12 +211,14 @@ def start(cfg: Any, prof: cloud.Profile | None = None,
 
 
 async def _run(uploads: "Uploads", prof: cloud.Profile, where: Callable[[], tuple[int, int, int, int]] | None) -> None:
-    """The upload loop, with the claim cards' loop for as long as it runs."""
-    from . import cloud_cards
+    """The upload loop, with the round card's loop for as long as it runs (the tray's files for
+    "Show last round's card": tray.Booth)."""
+    from . import appdir, cloud_cards
 
     cards = asyncio.create_task(
         cloud_cards.Cards(uploads.cfg.db_path, cloud.moved(prof.rec["api"]), uploads._cloud, tuple(uploads.identity[:3]),
-                          where).run(), name="cloud-cards")
+                          where, card_file=appdir.env("CARD_FILE"), ask_file=appdir.env("CARD_ASK_FILE")).run(),
+        name="cloud-cards")
     try:
         await uploads.run()
     finally:

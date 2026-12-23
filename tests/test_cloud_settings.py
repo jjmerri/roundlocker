@@ -680,6 +680,26 @@ def test_an_earlier_booths_word_on_commentary_and_mute_dont_carry_over(booth, mo
     assert started[0]["ROUNDLOCKER_MUTE_FILE"] == str(t2.booth.mute_file)
 
 
+def test_the_tray_brings_back_the_last_rounds_card_while_the_booth_has_one(booth, monkeypatch):
+    prof, _ = booth
+    t, _, _ = _tray(prof, monkeypatch)
+    t.booth.card_ask_file.parent.mkdir(parents=True, exist_ok=True)
+    t.booth.card_file.write_text("r1")   # (left by an earlier booth: gone as the next starts)
+    started = []
+    t.booth._popen = lambda *a, **kw: started.append(kw["env"]) or types.SimpleNamespace(poll=lambda: None)
+    t.booth._spawn()
+    assert started[0]["ROUNDLOCKER_CARD_FILE"] == str(t.booth.card_file)
+    assert started[0]["ROUNDLOCKER_CARD_ASK_FILE"] == str(t.booth.card_ask_file)
+    t.booth.state = "running"
+    assert not t.last_card()
+    t.booth.card_file.write_text("r2")   # (the booth put a round's card up)
+    assert t.last_card()
+    t.show_last_card()
+    assert t.booth.card_ask_file.exists()
+    t.booth.state = "stopped"
+    assert not t.last_card()
+
+
 def test_the_paired_settings_keep_only_this_pcs_own(booth):
     from commentator import tray_ui
 

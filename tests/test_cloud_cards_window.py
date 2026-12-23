@@ -1,4 +1,4 @@
-"""The claim card's real window, on Windows (CI's Windows jobs, a booth PC): it goes up with its code,
+"""The round card's real window, on Windows (CI's Windows jobs, a booth PC): it goes up with its code,
 the code is kept out of a screen grab, no code is drawn where Windows can't keep it out, and it
 comes down when told. Elsewhere there's no booth: skipped.
 
@@ -104,6 +104,8 @@ def _show(monkeypatch, mode: str):
              for i, n in enumerate(cloud_cards.labels(["Mike", "Ann", "Mike", ""]))]
     shown = cloud_cards.Shown("u", cards, time.monotonic(),
                               cloud_cards.claim_link("https://shotcast.example", [(c.name, c.code) for c in cards]))
+    # (Nobody's round saved yet: the card opens, with its code.)
+    cloud_cards.apply(shown, [{"slot_id": c.slot_id, "status": "waiting"} for c in cards], time.monotonic())
     window = cloud_cards.Window(shown)
     thread = threading.Thread(target=window._run, daemon=True)
     thread.start()
@@ -117,10 +119,16 @@ def _show(monkeypatch, mode: str):
     return shown, window, thread, said
 
 
+def _save_ann(shown):
+    cloud_cards.apply(shown, [{"slot_id": c.slot_id, "status": "saved" if c.slot_id == "1" else "waiting",
+                               "saved_to": "Ann R." if c.slot_id == "1" else None} for c in shown.cards],
+                      time.monotonic())
+
+
 def _down(shown, thread):
     shown.down.set()
     thread.join(15)
-    assert not thread.is_alive() and shown.closed.is_set()
+    assert not thread.is_alive() and shown.gone.is_set()
 
 
 @pytest.fixture
@@ -150,9 +158,9 @@ def _its_code_is_on_the_screen_and_not_in_a_grab(monkeypatch):
         assert said[0], "Windows refused to keep the card out of screen capture"
         assert window.code_drawn
         hidden = _shares(window.rect)
-        cloud_cards.apply(shown, [{"slot_id": "1", "claimed": True, "name": "Ann R."}])
-        time.sleep(1.5)                      # (redrawn with a claimed player: the window grows a little)
-        assert thread.is_alive() and not shown.closed.is_set()
+        _save_ann(shown)
+        time.sleep(1.5)                      # (redrawn with a saved player: the window grows a little)
+        assert thread.is_alive() and not shown.gone.is_set()
         redrawn = _shares(window.rect)
     finally:
         _down(shown, thread)
@@ -173,7 +181,7 @@ def _its_code_is_on_the_screen_and_not_in_a_grab(monkeypatch):
 def _no_code_where_windows_cant_keep_it_out_of_capture(monkeypatch):
     shown, window, thread, said = _show(monkeypatch, "refused")
     try:
-        cloud_cards.apply(shown, [{"slot_id": "1", "claimed": True, "name": "Ann R."}])
+        _save_ann(shown)
         time.sleep(1.5)                      # (a redraw doesn't bring the code back)
         assert not window.code_drawn
         magenta, white, black = _shares(window.rect)

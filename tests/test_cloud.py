@@ -48,6 +48,10 @@ class FakeAPI:
         self.minimum: str | None = None                        # clientversion's: below it, every call is 426
         self.claim_cards = False                               # whether the tenant is a venue (its bays show cards)
         self.claimed: dict[tuple[str, str], str] = {}          # (round, slot) -> the claimer's short name
+        self.tenant_kind: str | None = None                    # "home" / "venue" (None: an older cloud, unsaid)
+        # (round, slot) -> "checking" / "waiting": each slot's status (None: an older cloud, no status;
+        # else a slot in `claimed` is saved and any other waiting unless this says)
+        self.statuses: dict[tuple[str, str], str] | None = None
 
     def remove_picture(self, course: str, hole: int) -> None:
         """An admin removes a hole's picture on the site."""
@@ -137,14 +141,20 @@ class FakeAPI:
                 return httpx.Response(204)
             return httpx.Response(200, json={"device_id": self.device, "league_id": self.default,
                                              "tenant_id": self.tenant, "sim_name": self.sim, "name": "PC",
-                                             "league_active": True, "claim_cards": self.claim_cards})
+                                             "league_active": True, "claim_cards": self.claim_cards}
+                                       | ({"tenant_kind": self.tenant_kind} if self.tenant_kind else {}))
         if path.startswith("/api/devices/rounds/") and path.endswith("/claims") and req.method == "GET":
             rid = path.split("/")[4]
             if rid not in self.rounds:   # (the bay's own rounds only, once they're here)
                 return httpx.Response(404, json={"error": "not_found", "action": "fix", "message": "no such round"})
-            return httpx.Response(200, json=[
-                {"slot_id": sl["slot_id"], "claimed": (rid, sl["slot_id"]) in self.claimed,
-                 "name": self.claimed.get((rid, sl["slot_id"]))} for sl in json.loads(self.rounds[rid])["slots"]])
+            out = []
+            for sl in json.loads(self.rounds[rid])["slots"]:
+                key = (rid, sl["slot_id"])
+                out.append({"slot_id": sl["slot_id"], "claimed": key in self.claimed, "name": self.claimed.get(key)})
+                if self.statuses is not None:
+                    status = self.statuses.get(key) or ("saved" if key in self.claimed else "waiting")
+                    out[-1] |= {"status": status, "saved_to": self.claimed.get(key) if status == "saved" else None}
+            return httpx.Response(200, json=out)
         return httpx.Response(404, json={"detail": "Not Found"})
 
     def put(self, req):

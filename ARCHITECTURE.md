@@ -163,7 +163,8 @@ sources/  ─►  engine/    ─►  facts.py  ─►  prompts.py ─► LLM ─
   As a paired booth starts, the season file drops the rows of the rounds the cloud has from earlier
   days that the history file already holds for every player (unchanged since sent), and of practice
   stretches over 30 days old, which the cloud never has (`cloud_history.forget`); at a venue (the
-  cloud's `claim_cards`, kept by `cloud_cards` with `cloud_rounds.note_tenant`) every sent round's rows
+  cloud's `tenant_kind`, or `claim_cards` from a cloud that doesn't say it, kept by `cloud_cards` with
+  `cloud_rounds.note_tenant`) every sent round's rows
   and every practice stretch's go once its day is over, held or not, even a round with rows added since
   it was sent or one the cloud kept an earlier build of (round_final); and a sent round's claim codes go
   3 days after its day: the lines, sessions, memory tables, course caches and round records stay. Local

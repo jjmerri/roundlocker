@@ -1,5 +1,6 @@
-"""A venue bay's claim cards (commentator/cloud_cards.py): a code a player, kept with the round and sent
-as its hash; cards up as a round ends, showing who has claimed; down when they should be."""
+"""The round card on the sim (commentator/cloud_cards.py): a code a player, kept with the round and sent
+as its hash; the card or its pill up as a round ends, saying where each player's round went; down when
+it should be."""
 import asyncio
 import hashlib
 import json
@@ -260,6 +261,15 @@ def test_the_clouds_word_on_whether_the_bay_is_a_venues_is_kept_in_its_own_seaso
     api.claim_cards = True                      # the tenant becomes a venue (r2's card, asked again)
     _step(cards, 4 + cloud_cards.ASK_S)
     assert _tenant(cfg) == [(1,)]
+    # A cloud that shows cards at homes too says what kind of place it is.
+    api.tenant_kind = "home"
+    _end(s, _play(s, "r3", start=90))
+    _step(cards, 10 + cloud_cards.ASK_S)
+    assert _tenant(cfg) == [(0,)] and cards.shown is not None and not cards.shown.venue
+    api.tenant_kind = "venue"
+    _end(s, _play(s, "r4", start=130))
+    _step(cards, 20 + cloud_cards.ASK_S)
+    assert _tenant(cfg) == [(1,)] and cards.shown.venue
     # Never into a season file bound to another pairing.
     with pytest.raises(cloud_rounds.NotThisPairing):
         cloud_rounds.note_tenant(cfg.db_path, ("https://elsewhere.test", "t9", "d9"), False)
@@ -292,7 +302,7 @@ def test_cards_never_asked_for_in_time_are_dropped(tmp_path, api):
     _end(s, _play(s, "r1"))
     _step(cards, 2)
     api.minimum = None
-    _step(cards, 2 + cloud_cards.SHOW_S)
+    _step(cards, 2 + cloud_cards.HOLD_S)
     assert windows == [] and cards.pending is None
 
 
@@ -580,7 +590,7 @@ def test_a_window_that_went_away_by_itself_is_seen_as_down(tmp_path, api):
     _step(cards, 0)
     _end(s, _play(s, "r1"))
     _step(cards, 2)
-    windows[0].closed.set()                  # (as Window._run does on its way out, however it went)
+    windows[0].gone.set()                    # (as Window._run does on its way out, however it went)
     _step(cards, 4)
     assert cards.shown is None
 
@@ -620,79 +630,296 @@ def test_a_round_over_before_the_booth_started_gets_no_cards_and_one_that_ends_n
     assert len(windows) == 1 and not shown.down.is_set()   # still the same cards
 
 
-def test_the_cards_show_who_has_claimed_once_the_round_is_there(tmp_path, api):
+def _up(tmp_path, api, players=("Ann", "Bob"), **kw):
+    """A paired booth's cards, a round just ended and sent: (cfg, cards, the Shown, the round)."""
     cfg = paired_cfg(tmp_path, api)
     s = Store(cfg.db_path)
-    cards, windows = _cards(cfg, api)
+    up = cloud_booth.Uploads(cfg, cloud.locate())
+    windows = []
+    cards = cloud_cards.Cards(cfg.db_path, API, up._cloud, tuple(up.identity[:3]),
+                              window=lambda shown, where: windows.append(shown), **kw)
     _step(cards, 0)
-    u = _play(s, "r1")
+    u = _play(s, "r1", players=players)
     _end(s, u)
     _step(cards, 2)
     [shown] = windows
-    assert [c.claimed for c in shown.cards] == [False, False]   # (the round isn't there yet: 404, and it waits)
+    return cfg, cards, shown, u
+
+
+def _rows(shown, now=0):
+    return sorted((r.name, r.text) for r in shown.view(now).rows)
+
+
+def _slots(shown, *players):
+    return [next(c.slot_id for c in shown.cards if c.player == p) for p in players]
+
+
+def test_the_pill_says_its_saving_till_the_cloud_says_then_the_card_opens_for_someone_waiting(tmp_path, api):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    assert shown.view(2) == cloud_cards.View(cloud_cards.PILL, pill="Saving your round\u2026")   # (404: not sent)
+    shown.open(3)                                                 # (a click: nothing to show yet)
+    assert shown.view(3).mode == cloud_cards.PILL
     _send(cfg)
-    first = shown.cards[0].slot_id
+    first, second = _slots(shown, "Ann", "Bob")
+    api.statuses = {(u, first): "checking", (u, second): "checking"}
+    _step(cards, 2 + cloud_cards.POLL_S)
+    assert shown.view(7).pill == "Saving your round\u2026"       # (the cloud is still matching them)
+    api.statuses = {(u, second): "waiting"}
     api.claimed[(u, first)] = "Ann R."
     _step(cards, 3)                                               # (asked every POLL_S, not every look)
-    assert [c.claimed for c in shown.cards] == [False, False]
-    _step(cards, 2 + cloud_cards.POLL_S)
-    assert [(c.claimed, c.by) for c in shown.snapshot()] == [(True, "Ann R."), (False, None)]
-    del api.claimed[(u, first)]                                   # staff undid it: the card goes back
+    assert shown.view(7).mode == cloud_cards.PILL
     _step(cards, 2 + 2 * cloud_cards.POLL_S)
-    assert [(c.claimed, c.by) for c in shown.snapshot()] == [(False, None), (False, None)]
-    assert not shown.down.is_set()
+    view = shown.view(12)
+    assert (view.mode, view.title, view.qr) == (cloud_cards.CARD, "Keep your round", True)
+    assert view.lead == "Scan to add your scorecard and stats to your RoundLocker account."
+    assert view.foot == "Free account. Takes a minute. Your phone, not this screen."
+    assert _rows(shown) == [("Ann", "\u2713 Saved to Ann R."), ("Bob", "Not saved yet")]
     # The sent body's hashes are the shown codes': what's scanned is what the cloud was told.
     assert {sl["claim_hash"] for sl in api.puts[0][2]["slots"]} == {
         cloud_rounds.claim_hash(code) for _, code in _linked(shown.url)}
+    # Bob scans: his row turns, the title says so, and the card closes SAVED_S later.
+    api.claimed[(u, second)] = "Bob K."
+    del api.statuses[(u, second)]
+    _step(cards, 2 + 3 * cloud_cards.POLL_S)
+    view = shown.view(17)
+    assert (view.title, view.qr, view.done) == ("\u2713 Round saved", False, True)
+    assert view.lead == f"Everyone's round is saved. Closing in {int(cloud_cards.SAVED_S)} s."
+    assert _rows(shown) == [("Ann", "\u2713 Saved to Ann R."), ("Bob", "\u2713 Saved to Bob K.")]
+    _step(cards, 17 + cloud_cards.SAVED_S - 1)
+    assert shown.view(31).mode == cloud_cards.CARD
+    _step(cards, 17 + cloud_cards.SAVED_S)
+    assert shown.view(32).mode == cloud_cards.HIDDEN and cards.shown is shown   # (the tray can bring it back)
 
 
-def test_the_cards_come_down_a_while_after_everyone_has_claimed(tmp_path, api):
-    cfg = paired_cfg(tmp_path, api)
-    s = Store(cfg.db_path)
-    cards, windows = _cards(cfg, api)
-    _step(cards, 0)
-    u = _play(s, "r1")
-    _end(s, u)
-    _step(cards, 2)
-    [shown] = windows
+def test_everyone_saved_at_once_is_only_a_quiet_pill_that_opens_the_list(tmp_path, api):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api, players=("Ann", "Bob", "Cat"))
     _send(cfg)
     for c in shown.cards:
+        api.claimed[(u, c.slot_id)] = c.player + " R."
+    _step(cards, 2 + cloud_cards.POLL_S)
+    assert shown.view(7) == cloud_cards.View(cloud_cards.PILL, done=True, pill="\u2713 Round saved",
+                                             pill_note="\u00b7 3 players")
+    shown.open(8)
+    view = shown.view(8)
+    assert (view.title, view.lead, view.qr) == ("\u2713 Round saved",
+                                                "Everyone's round is on their RoundLocker account.", False)
+    _step(cards, 8 + 10 * cloud_cards.SAVED_S)
+    assert shown.view(200).mode == cloud_cards.CARD   # (opened to look at: it stays till closed or minimized)
+    shown.minimize()
+    _step(cards, 300)
+    api.calls.clear()
+    _step(cards, 300 + cloud_cards.POLL_S)
+    assert not [c for c in api.calls if c[2].endswith("/claims")]   # (a quiet pill is asked less often)
+    _step(cards, 300 + cloud_cards.PILL_POLL_S)
+    assert [c for c in api.calls if c[2].endswith("/claims")]
+
+
+def test_wrong_player_shows_the_code_for_whoever_played_as_them(tmp_path, api):
+    api.statuses, api.tenant_kind = {}, "home"
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _send(cfg)
+    first, second = _slots(shown, "Ann", "Bob")
+    api.claimed[(u, first)] = "Mike R."
+    api.claimed[(u, second)] = "Bob K."
+    _step(cards, 2 + cloud_cards.POLL_S)
+    shown.open(8)
+    shown.wrong_player(first, 9)
+    shown.open(9)                                     # (the tray's item, with it up: as it was)
+    view = shown.view(9)
+    assert (view.title, view.qr) == ("Wrong player?", True)
+    assert view.lead == "Played as Ann? Scan to put this round on your own account."
+    assert view.foot == "Mike R.'s account is told and can undo it. Their other rounds don't change."
+    _step(cards, 9 + cloud_cards.SAVED_S + 1)
+    assert shown.view(30).title == "Wrong player?"   # (no countdown while it's still Mike's)
+    s2 = _two("Ann", "Bob")                           # (judged only once nobody's being checked)
+    s2.venue = False
+    _say(s2, 1)
+    s2.wrong_player("0", 2)
+    _say(s2, 3, a="checking")
+    _say(s2, 4, a="waiting", b="checking")
+    _say(s2, 5)
+    assert s2.view(5).title == "Wrong player?" and s2.saved_at is None
+    kept = api.rounds.pop(u)                          # (a moment off the cloud, then back as it was)
+    shown.asked_at = None
+    cards.ask(31)
+    assert shown.view(31).pill == "Saving your round\u2026"
+    api.rounds[u] = kept
+    shown.asked_at = None
+    cards.ask(32)
+    assert shown.view(32).title == "Wrong player?" and shown.saved_at is None
+    api.claimed[(u, first)] = "Ann B."                # the real Ann scanned
+    _step(cards, 32 + cloud_cards.POLL_S)
+    _step(cards, 40)
+    view = shown.view(40)
+    assert view.title == "\u2713 Round saved" and view.lead.startswith("Everyone's round is saved. Closing in")
+    assert ("Ann", "\u2713 Saved to Ann B.") in _rows(shown)
+    shown.wrong_player(second, 41)
+    shown.minimize()                                  # (put away with nobody moved: no "saved" countdown)
+    _step(cards, 41 + 2 * cloud_cards.SAVED_S)
+    assert shown.view(80).pill == "\u2713 Round saved" and shown.saved_at is None
+    shown.open(81)
+    shown.wrong_player("nobody", 82)                  # (only a saved row has it)
+    assert shown.view(82).title == "\u2713 Round saved"
+
+
+def test_minimized_or_after_ten_minutes_the_pill_names_who_is_waiting_and_a_click_brings_it_back(tmp_path, api):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api, players=("Ann", "Tyler", "Tyler\u00a0"))
+    _send(cfg)
+    [first] = _slots(shown, "Ann")
+    api.claimed[(u, first)] = "Ann R."
+    _step(cards, 2 + cloud_cards.POLL_S)
+    assert shown.view(7).mode == cloud_cards.CARD
+    tylers = [c.name for c in shown.cards if c.player == "Tyler"]   # ("Tyler (2)": the seat's label)
+    assert [n for n, _ in _rows(shown)] == ["Ann", *sorted(tylers)]   # (two read the same: their seats)
+    _step(cards, 7 + cloud_cards.SHOW_S - 1)
+    assert shown.view(7 + cloud_cards.SHOW_S - 1).mode == cloud_cards.CARD
+    _step(cards, 7 + cloud_cards.SHOW_S)
+    assert shown.view(7 + cloud_cards.SHOW_S) == cloud_cards.View(
+        cloud_cards.PILL, pill="Keep your round", pill_note="\u00b7 " + ", ".join(tylers), pill_qr=True)
+    shown.open(700)
+    assert shown.view(700).mode == cloud_cards.CARD
+    shown.minimize()
+    assert shown.view(701).pill == "Keep your round" and not shown.down.is_set()
+    # The Tylers scan with the card minimized: the pill says it's saved, then goes too.
+    for c in shown.cards:
         api.claimed[(u, c.slot_id)] = "Someone"
+    _step(cards, 710)
+    assert shown.view(710).pill == "\u2713 Round saved" and shown.saved_at == 710
+    shown.open(712)                              # (opened and minimized again: the same 15 s)
+    assert shown.view(712).lead == f"Everyone's round is saved. Closing in {int(cloud_cards.SAVED_S) - 2} s."
+    shown.minimize()
+    _step(cards, 710 + cloud_cards.SAVED_S)
+    assert shown.view(726).mode == cloud_cards.HIDDEN
+
+
+def test_closed_it_hides_till_the_tray_asks_for_it_and_the_tray_can_tell_theres_one(tmp_path, api):
+    api.statuses = {}
+    card_file, ask_file = tmp_path / "round-card", tmp_path / "round-card-show"
+    cfg, cards, shown, u = _up(tmp_path, api, card_file=str(card_file), ask_file=str(ask_file))
+    assert card_file.read_text() == u
+    _send(cfg)
+    _step(cards, 2 + cloud_cards.POLL_S)
+    shown.close()
+    assert shown.view(8).mode == cloud_cards.HIDDEN
+    api.calls.clear()
+    _step(cards, 100)
+    assert not [c for c in api.calls if c[2].endswith("/claims")]   # (nothing is asked while it's hidden)
+    ask_file.touch()
+    _step(cards, 102)
+    assert not ask_file.exists() and shown.view(102).mode == cloud_cards.CARD
+    assert [c for c in api.calls if c[2].endswith("/claims")]       # (asked at once)
+    api.rounds.pop(u)                                                # (the round taken off the cloud: no code)
+    _step(cards, 102 + cloud_cards.POLL_S)
+    assert shown.view(108).pill == "Saving your round\u2026"
+    shown.close()
+    ask_file.touch()                                                 # (asked for as the next group starts)
+    _play(Store(cfg.db_path), "r2", start=50)                        # the next group: gone for good
+    _step(cards, 104)
+    assert shown.down.is_set() and cards.shown is None and not card_file.exists()
+    assert shown.view(104).mode == cloud_cards.HIDDEN and not ask_file.exists()
+    ask_file.touch()
+    _step(cards, 106)
+    assert not ask_file.exists() and cards.shown is None
+
+
+@pytest.mark.parametrize("kind, life", [("venue", 1800), ("home", 86400)])
+def test_the_card_goes_when_its_codes_stop_working(tmp_path, api, kind, life):
+    api.tenant_kind, api.statuses = kind, {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    assert shown.venue == (kind == "venue")
+    _send(cfg)
     _step(cards, 10)
-    assert shown.all_claimed_at == 10 and not shown.down.is_set()
-    _step(cards, 10 + cloud_cards.CLAIMED_S - 1)
+    assert (shown.missing_at, shown.answered_at) == (2, 10)   # (it got there after the 404 as the card went up)
+    _step(cards, 2 + life - 1)
     assert not shown.down.is_set()
-    _step(cards, 10 + cloud_cards.CLAIMED_S)
+    _step(cards, 2 + life)
     assert shown.down.is_set() and cards.shown is None
 
 
-@pytest.mark.parametrize("why", ["closed", "too long", "next round"])
-def test_the_cards_come_down_when_closed_after_a_while_or_when_a_round_is_played_again(tmp_path, api, why):
-    cfg = paired_cfg(tmp_path, api)
+def test_a_codes_time_counts_from_the_last_answer_that_didnt_have_the_round(tmp_path, api, monkeypatch):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _step(cards, 10)
+    assert shown.missing_at == 10                 # (404: not sent yet)
+    _send(cfg)
+    api.minimum = "9.9.9"                         # (the cloud can't be asked for a while)
+    _step(cards, 600)
+    api.minimum = None
+    _step(cards, 1200)
+    assert shown.answered_at == 1200 and shown.missing_at == 10
+    _step(cards, 10 + 1800)
+    assert shown.down.is_set()
+    # The first answer with the round comes only once its codes have stopped working: no card at all.
+    api.minimum = "9.9.9"
     s = Store(cfg.db_path)
-    cards, windows = _cards(cfg, api)
-    _step(cards, 0)
-    u = _play(s, "r1")
-    _end(s, u)
-    _step(cards, 2)
-    [shown] = windows
-    at = 4
+    u2 = _play(s, "r2", start=50)
+    _step(cards, 2000)
+    _end(s, u2)
+    api.minimum = None
+    _step(cards, 2002)
+    shown = cards.shown
+    assert shown.uuid == u2 and shown.missing_at == 2002
+    _send(cfg)
+    api.minimum = "9.9.9"
+    _step(cards, 2100)
+    api.minimum = None
+    shown.asked_at = None
+    cards.ask(2002 + 1800)
+    assert shown.down.is_set() and shown.answered_at is None and cards.shown is None
+
+
+def test_with_no_answer_before_it_a_codes_time_counts_from_when_this_pc_sent_the_round(tmp_path, api):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    shown.missing_at = None                       # (as if the cloud couldn't be asked till now)
+    _send(cfg)
+    api.minimum = "9.9.9"
+    _step(cards, 4)
+    assert shown.sent_at == 4 and shown.answered_at is None
+    _step(cards, 4 + 1800 - 1)
+    assert not shown.down.is_set()
+    _step(cards, 4 + 1800)                        # (still no answer 30 minutes on: its codes have stopped)
+    assert shown.down.is_set() and shown.answered_at is None
+
+
+def test_a_round_that_never_reaches_the_cloud_takes_its_pill_down_after_a_day(tmp_path, api):
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _step(cards, 2 + cloud_cards.HOLD_S - 1)
+    assert not shown.down.is_set() and shown.view(0).pill == "Saving your round\u2026"
+    _step(cards, 2 + cloud_cards.HOLD_S)
+    assert shown.down.is_set()
+
+
+def test_with_the_cloud_out_of_reach_the_last_yes_still_puts_the_pill_up(tmp_path, api):
+    cfg, cards, shown, u = _up(tmp_path, api)
+    s = Store(cfg.db_path)
+    api.minimum = "9.9.9"   # (every call refused)
+    u2 = _play(s, "r2", start=50)
+    _step(cards, 10 + cloud_cards.ASK_S)
+    _end(s, u2)
+    _step(cards, 12 + cloud_cards.ASK_S)
+    assert cards.shown is not None and cards.shown.uuid == u2
+    assert cards.shown.view(0).pill == "Saving your round\u2026"
+
+
+@pytest.mark.parametrize("why", ["closed", "next round"])
+def test_the_card_comes_down_when_the_window_goes_or_a_round_is_played_again(tmp_path, api, why):
+    cfg, cards, shown, u = _up(tmp_path, api)
     if why == "closed":
-        shown.closed.set()
-    elif why == "too long":
-        _step(cards, 2 + cloud_cards.SHOW_S - 1)
-        assert not shown.down.is_set()
-        at = 2 + cloud_cards.SHOW_S
+        shown.gone.set()
     else:
-        _play(s, "r2", start=50)
-    _step(cards, at)
-    assert shown.down.is_set() and cards.shown is None and len(windows) == 1
+        _play(Store(cfg.db_path), "r2", start=50)
+    _step(cards, 4)
+    assert shown.down.is_set() and cards.shown is None
     api.calls.clear()
-    _step(cards, at + 100)
+    _step(cards, 104)
     assert not [c for c in api.calls if c[2].endswith("/claims")]   # nothing more is asked about it
 
 
-def test_the_next_rounds_cards_replace_the_last(tmp_path, api):
+def test_the_next_rounds_card_replaces_the_last(tmp_path, api):
     cfg = paired_cfg(tmp_path, api)
     s = Store(cfg.db_path)
     cards, windows = _cards(cfg, api)
@@ -708,18 +935,120 @@ def test_the_next_rounds_cards_replace_the_last(tmp_path, api):
     assert [c.name for c in windows[1].cards] == ["Cat"] and not windows[1].down.is_set()
 
 
-def test_what_the_cloud_says_about_claims_is_only_taken_as_a_tick_and_a_short_name():
-    shown = cloud_cards.Shown("u", [cloud_cards.Card("a", "Ann", "x"), cloud_cards.Card("b", "Bob", "y")], 0)
-    for junk in (None, {"a": 1}, ["a", 3], [{"slot_id": "zz", "claimed": True}]):
-        cloud_cards.apply(shown, junk)
-    assert not any(c.claimed for c in shown.cards)
-    cloud_cards.apply(shown, [{"slot_id": "a", "claimed": "yes", "name": "X"},
-                              {"slot_id": "b", "claimed": True, "name": "N" * 500}])
-    assert [(c.claimed, c.by) for c in shown.cards] == [(False, None), (True, "N" * 40)]
-    cloud_cards.apply(shown, [{"slot_id": "b", "claimed": True, "name": " Mi\ud800ke\x00 R.\n"}])
-    assert shown.cards[1].by == "Mike R."   # (only what can be drawn)
-    cloud_cards.apply(shown, [{"slot_id": "b", "claimed": True, "name": 7}])
-    assert (shown.cards[1].claimed, shown.cards[1].by) == (True, None)
+def test_what_the_cloud_says_is_only_taken_as_a_status_and_a_short_name():
+    def shown():
+        return cloud_cards.Shown("u", [cloud_cards.Card("a", "Ann", "x", "Ann"),
+                                       cloud_cards.Card("b", "Bob", "y", "Bob")], 0, venue=False)
+    s = shown()
+    for junk in (None, {"a": 1}, "a"):
+        cloud_cards.apply(s, junk, 1)
+    assert s.answered_at is None and s.view(1).pill == "Saving your round\u2026"
+    cloud_cards.apply(s, [{"slot_id": "a", "status": "saved", "saved_to": "N" * 500, "claimed": True, "name": "X"},
+                          {"slot_id": "b", "status": "sold", "claimed": "yes"}], 1)
+    assert [(c.status, c.saved_to) for c in s.cards] == [("saved", "N" * 40), ("waiting", None)]
+    assert s.view(1).rows[0].text == "\u2713 Saved to " + "N" * 19 + "\u2026"   # (cut to fit the card)
+    assert [r.fixable for r in s.view(1).rows] == [True, False]
+    cloud_cards.apply(s, [{"slot_id": "a", "status": "saved", "saved_to": " Mi\ud800ke\x00 R.\n"},
+                          {"slot_id": "b", "status": "saved", "saved_to": None}], 2)
+    assert [(c.status, c.saved_to) for c in s.cards] == [("saved", "Mike R."), ("saved", None)]
+    # Wrong player? only for a round the cloud saved itself and hasn't moved since: Ann's went to another
+    # account, Bob's was saved by scanning his code (a code works once).
+    assert [r.fixable for r in (s.open(2) or s.view(2)).rows] == [False, False]
+    s.wrong_player("b", 2)
+    assert s.view(2).title == "\u2713 Round saved"
+    assert ("Bob", "\u2713 Saved") in _rows(s)
+    cloud_cards.apply(s, [{"slot_id": "a", "status": "waiting", "saved_to": "Mike R."}], 3)
+    assert [(c.status, c.saved_to) for c in s.cards] == [("waiting", None), ("waiting", None)]   # (b left out)
+    # An older cloud: only `claimed` and `name`.
+    s = shown()
+    cloud_cards.apply(s, [{"slot_id": "a", "claimed": True, "name": "Ann R."}, {"slot_id": "b", "claimed": False}], 1)
+    assert [(c.status, c.saved_to) for c in s.cards] == [("saved", "Ann R."), ("waiting", None)]
+    assert s.view(1).mode == cloud_cards.CARD
+    assert not any(r.fixable for r in s.view(1).rows)   # (its codes work once: no Wrong player?)
+    s.wrong_player("a", 2)
+    assert s.view(2).title == "Keep your round"
+    s = shown()
+    cloud_cards.apply(s, [{"slot_id": "a", "claimed": True, "name": 7}, {"slot_id": "b", "claimed": True}], 1)
+    assert [(c.status, c.saved_to) for c in s.cards] == [("saved", None), ("saved", None)]
+    assert s.view(1).pill_note == "\u00b7 2 players"
+    s = cloud_cards.Shown("u", [cloud_cards.Card("a", "Ann", "x", "Ann")], 0)
+    cloud_cards.apply(s, [{"slot_id": "a", "status": "saved", "saved_to": "Ann R."}], 1)
+    assert s.view(1).pill_note == "\u00b7 1 player"
+
+
+def _two(*names):
+    return cloud_cards.Shown("u", [cloud_cards.Card(str(i), label, "x", n) for i, (label, n) in
+                                   enumerate(zip(cloud_cards.labels(list(names)), names))], 0)
+
+
+def _say(shown, now, **statuses):
+    cloud_cards.apply(shown, [{"slot_id": slot, "status": st, "saved_to": "Mike R." if st == "saved" else None}
+                              for slot, st in (("0", statuses.get("a", "saved")), ("1", statuses.get("b", "saved")))],
+                      now)
+
+
+def test_a_player_the_cloud_is_checking_again_takes_the_code_off_till_it_has_said():
+    s = _two("Ann", "Bob")
+    _say(s, 1, b="waiting")
+    assert s.view(1).qr
+    _say(s, 2, b="checking")
+    assert s.view(2) == cloud_cards.View(cloud_cards.PILL, pill="Saving your round\u2026")
+    s.open(3)                                    # (the pill clicked meanwhile)
+    _say(s, 4, b="waiting")
+    assert s.view(4).mode == cloud_cards.CARD and s.view(4).qr
+
+
+def test_everyone_saved_just_before_ten_minutes_still_gets_its_closing_line():
+    s = _two("Ann", "Bob")
+    _say(s, 1, b="waiting")
+    _say(s, cloud_cards.SHOW_S - 5)
+    s.settle(cloud_cards.SHOW_S + 6)
+    assert s.view(cloud_cards.SHOW_S + 6).lead.startswith("Everyone's round is saved. Closing in")
+    s.settle(cloud_cards.SHOW_S + 10)
+    assert s.view(cloud_cards.SHOW_S + 10).mode == cloud_cards.HIDDEN
+
+
+def test_a_slow_answer_doesnt_eat_the_closing_line(tmp_path, api, monkeypatch):
+    api.statuses = {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _send(cfg)
+    api.statuses = {(u, c.slot_id): "waiting" for c in shown.cards[1:]}
+    _step(cards, 10)
+    api.statuses = {}
+    for c in shown.cards:
+        api.claimed[(u, c.slot_id)] = "Someone"
+    clock = iter([100.0, 125.0])   # (the answer took 25 s)
+    monkeypatch.setattr(cloud_cards, "_monotonic", lambda: next(clock))
+    cards.ask(20)
+    assert shown.saved_at == 45 and shown.view(46).mode == cloud_cards.CARD
+
+
+def test_long_names_that_read_the_same_once_cut_keep_their_seats():
+    s = _two("A" * 30, "A" * 25)
+    _say(s, 1, a="waiting", b="waiting")
+    assert [r.name for r in s.view(1).rows] == ["A" * 15 + "\u2026 (1)", "A" * 15 + "\u2026 (2)"]
+    s = _two("Ann", "Bob")
+    _say(s, 1, a="waiting", b="waiting")
+    assert [r.name for r in s.view(1).rows] == ["Ann", "Bob"]
+    names = ["Mike", "Mike", "Mike (2)"]   # (a name that reads as another's seat: every row its seat)
+    s = cloud_cards.Shown("u", [cloud_cards.Card(str(i), label, "x", n) for i, (label, n) in
+                                enumerate(zip(cloud_cards.labels(names), names))], 0)
+    assert [r.name for r in s.view(0).rows] == []   # (nothing said yet: the pill)
+    cloud_cards.apply(s, [{"slot_id": str(i), "status": "waiting"} for i in range(3)], 1)
+    assert [r.name for r in s.view(1).rows] == ["Mike (1)", "Mike (2)", "Mike (2) (3)"]
+    s = _two("Jos\u00e9", "Jose\u0301")   # (the same é, written two ways)
+    _say(s, 1, a="waiting", b="waiting")
+    assert [r.name for r in s.view(1).rows] == ["Jos\u00e9 (1)", "Jose\u0301 (2)"]
+
+
+def test_an_older_cloud_that_shows_cards_only_at_venues_still_gets_its_card(tmp_path, api):
+    cfg, cards, shown, u = _up(tmp_path, api)   # (no status, no tenant_kind: as clouds were)
+    assert shown.venue
+    _send(cfg)
+    api.claimed[(u, _slots(shown, "Ann")[0])] = "Ann R."
+    _step(cards, 2 + cloud_cards.POLL_S)
+    assert shown.view(7).mode == cloud_cards.CARD
+    assert _rows(shown) == [("Ann", "\u2713 Saved to Ann R."), ("Bob", "Not saved yet")]
 
 
 # ---- with the booth ----------------------------------------------------------------------------
@@ -752,3 +1081,123 @@ def test_the_cards_loop_runs_beside_the_upload_loop_and_ends_with_it(tmp_path, a
     [(shown, got)] = windows
     assert shown.uuid == u and got is where and u in api.rounds
     assert shown.down.is_set()   # the booth stopping takes them down
+
+
+def test_a_round_sent_while_the_cloud_cant_say_whether_cards_show_gets_none_once_its_codes_stopped(tmp_path, api):
+    cfg = paired_cfg(tmp_path, api)
+    s = Store(cfg.db_path)
+    cards, windows = _cards(cfg, api)
+    _step(cards, 0)
+    wanted, cards._wanted = cards._wanted, lambda now: None   # (the cloud can't say whether this bay shows cards)
+    _end(s, _play(s, "r1"))
+    _step(cards, 2)
+    _send(cfg)                               # (yet the round gets there)
+    _step(cards, 4)
+    assert cards.sent_at == 4 and windows == []
+    cards._wanted = wanted
+    _step(cards, 4 + 1800)
+    assert windows == [] and cards.pending is None
+
+
+def test_with_no_answer_yet_a_venues_bay_still_shows_its_first_round_saving(tmp_path, api):
+    cfg = paired_cfg(tmp_path, api)
+    s = Store(cfg.db_path)
+    cards, windows = _cards(cfg, api)
+    _step(cards, 0)
+    api.minimum = "9.9.9"
+    _end(s, _play(s, "r1"))
+    _step(cards, 2)
+    assert windows == []                     # (nothing said of this bay yet)
+    cloud_rounds.note_tenant(cfg.db_path, cards.key, True)   # (as a run before this one heard)
+    _step(cards, 4)
+    [shown] = windows
+    assert shown.venue and shown.view(4).pill == "Saving your round\u2026"
+
+
+def test_names_the_phone_cuts_alike_get_their_seats_on_the_card_too():
+    names = ["\uae40\ubbfc\uc218\uc120\uc0dd" * 4, "\uae40\ubbfc\uc218\uc120\uc218" * 4]   # (alike once cut to fit the QR)
+    cards = [cloud_cards.Card(str(i), label, f"c{i}", n)
+             for i, (label, n) in enumerate(zip(cloud_cards.labels(names), names))]
+    url = cloud_cards.claim_link(API, [(c.name, c.code) for c in cards])
+    phone = [n for n, _ in _linked(url)]
+    assert len({n.rsplit(" (", 1)[0] for n in phone}) == 1
+    s = cloud_cards.Shown("u", cards, 0, url)
+    cloud_cards.apply(s, [{"slot_id": "0", "status": "waiting"}, {"slot_id": "1", "status": "waiting"}], 1)
+    assert [r.name[-4:] for r in s.view(1).rows] == [" (1)", " (2)"]
+    s = _two("Ann", "Bob")
+    s.url = cloud_cards.claim_link(API, [(c.name, c.code) for c in s.cards])
+    _say(s, 1, b="waiting")
+    assert [r.name for r in s.view(1).rows] == ["Ann", "Bob"]   # (the phone tells them apart: no numbers)
+
+
+def test_the_card_asked_for_while_the_cloud_checks_again_opens_once_it_has_said():
+    s = _two("Ann", "Bob")
+    _say(s, 1, b="waiting")
+    s.close()
+    _say(s, 2, b="checking")
+    s.open(3)                                     # (the tray's "Show last round's card")
+    assert s.view(3).pill == "Saving your round\u2026"
+    _say(s, 4, b="waiting")
+    assert s.view(4).mode == cloud_cards.CARD
+
+
+def test_a_round_moved_by_wrong_player_cant_be_moved_again():
+    s = _two("Ann", "Bob")
+    s.venue = False
+    _say(s, 1)
+    s.open(1)
+    s.wrong_player("0", 2)
+    cloud_cards.apply(s, [{"slot_id": "0", "status": "saved", "saved_to": "Tyler B."},
+                          {"slot_id": "1", "status": "saved", "saved_to": "Mike R."}], 3)
+    assert [r.fixable for r in s.view(3).rows] == [False, True] and s.view(3).title == "\u2713 Round saved"
+    s.wrong_player("0", 4)
+    assert s.view(4).title == "\u2713 Round saved"
+
+
+def _resume(s, u):
+    s.db.execute("UPDATE round_records SET state = 'in_progress', ended_at = NULL WHERE uuid = ?", (u,))
+    s.db.commit()
+
+
+def test_a_round_resumed_after_it_was_sent_gets_no_card_again(tmp_path, api):
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _send(cfg)
+    _step(cards, 4)
+    s = Store(cfg.db_path)
+    _resume(s, u)
+    _step(cards, 6)
+    assert shown.down.is_set()
+    _end(s, u)
+    _step(cards, 8)
+    assert cards.shown is None and cards.pending is None   # (its codes' time ran from then; anyone added isn't up)
+
+
+def test_a_cloud_that_keeps_saying_it_hasnt_the_round_doesnt_keep_a_sent_rounds_codes_up(tmp_path, api):
+    api.tenant_kind, api.statuses = "venue", {}
+    cfg, cards, shown, u = _up(tmp_path, api)
+    _send(cfg)
+    kept = api.rounds.pop(u)                      # (the cloud says 404 though the PC saw it sent)
+    _step(cards, 4)
+    assert shown.sent_at == 4
+    for t in range(4 + int(cloud_cards.POLL_S), 4 + 1800, 300):
+        shown.asked_at = None
+        _step(cards, t)
+    assert not shown.down.is_set() and shown.missing_at > 4
+    _step(cards, 4 + 1800)
+    assert shown.down.is_set()
+    api.rounds[u] = kept
+
+
+def test_clicking_the_first_saving_pill_doesnt_open_the_card_for_a_group_all_saved():
+    s = _two("Ann", "Bob")
+    s.open(0)
+    _say(s, 1)
+    assert s.view(1).pill == "\u2713 Round saved"
+
+
+def test_a_venues_saved_rounds_have_no_wrong_player():
+    s = _two("Ann", "Bob")                        # (a venue's: claimed or linked by its staff, never matched)
+    _say(s, 1, b="waiting")
+    assert not any(r.fixable for r in s.view(1).rows)
+    s.wrong_player("0", 2)
+    assert s.view(2).title == "Keep your round"

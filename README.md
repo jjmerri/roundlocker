@@ -303,6 +303,18 @@ beyond that is supported on paper but not yet run live:
    overlay, GSPro, alerts, performance), with a link to the rest on the website; and **More** has
    only the logs.
 
+   **The round card.** As a round ends, a small pill over GSPro's minimap says **Saving your
+   round…** while the site works out whose account each player's round goes to. If everyone's is
+   saved, it turns into a quiet **✓ Round saved · 3 players** (click it for the list). If anyone's
+   isn't, the **Keep your round** card opens: a row per player (**✓ Saved to Mike R.** or **Not saved
+   yet**) and a QR code to scan with a phone. At a home, **Wrong player?** under a row the cloud matched by
+   name shows the code for whoever really played as them. Once everyone's saved the card says so and closes 15 seconds
+   later. **–** (or 10 minutes) shrinks it to a pill naming who's still waiting; click the pill to
+   bring it back. **✕** hides it, and **Show last round's card** in the tray menu brings it back. It
+   goes when the next round or practice shot starts. It never takes focus from GSPro, can be dragged
+   anywhere (the next one comes up where you left it), and is kept out of streams and screen
+   captures; a PC that can't keep it out shows no code.
+
    The icon's light is grey while the booth starts (a few seconds; a notification says when it's
    ready, with any warnings, unless you untick **Options → Notify when the booth is ready** in the menu), then green when everything's fine, orange with warnings, red when
    the booth isn't running. Updates are checked every few hours (unless you untick it under **Options**; see the

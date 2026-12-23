@@ -886,11 +886,12 @@ def test_the_tray_menu_keeps_the_booth_items_together_and_the_switches_in_option
     import sys
     import types
 
-    CLOUD = {"Get commentary...", "Turn it on on the website...", "Mute commentary for now", "Unmute commentary"}
+    CLOUD = {"Get commentary...", "Turn it on on the website...", "Mute commentary for now", "Unmute commentary",
+             "Show last round's card"}
 
     def item(text, action=None, *a, visible=True, **kw):
         if text in CLOUD or callable(text) and "commentary_says" in text.__code__.co_names:
-            return None   # (the cloud's commentary items: hidden self-hosted)
+            return None   # (the cloud's items: hidden self-hosted)
         return (text, action.items if isinstance(action, Menu) else None)
 
     class Menu:

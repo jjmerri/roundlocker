@@ -173,6 +173,8 @@ FINISH_SWITCH = "Restart RoundLocker to finish switching"
 STREAM_NOT_STARTED = "The live stream wasn't started: RoundLocker is restarting."
 # Paired: the tray's "Mute commentary for now", in the booth's logs while it's on (the booth looks for it).
 MUTE_FILE = "commentary-muted"
+CARD_FILE = "round-card"          # the booth keeps it while there's a last round's card (cloud_cards)
+CARD_ASK_FILE = "round-card-show"  # the tray makes it for "Show last round's card"; the booth takes it
 # Paired: the menu's word on commentary, by what the booth last heard from the cloud (cloud_booth.COMMENTARY).
 COMMENTARY_SAYS = {"on": "Commentary: on", "not_in_plan": "Commentary: not in your plan",
                    "off_bay": "Commentary: off for this bay", "unavailable": "Commentary: not available right now",
@@ -824,6 +826,7 @@ class Booth:
         # The booth writes this once it's up (its startup checks done): until then it's "starting".
         self.ready_file = home / "logs" / "booth-ready"
         self.mute_file = home / "logs" / MUTE_FILE
+        self.card_file, self.card_ask_file = home / "logs" / CARD_FILE, home / "logs" / CARD_ASK_FILE
         self.note = None          # what a starting booth is doing that takes a while, or why it stopped
         self._told = None         # the note last given by `news`
         self._started_at = 0.0
@@ -841,7 +844,8 @@ class Booth:
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
                 return
-            for f in (self.ready_file, self._file(BOOTH_NOTE), self._file(BOOTH_STOPPED)):
+            for f in (self.ready_file, self._file(BOOTH_NOTE), self._file(BOOTH_STOPPED), self.card_file,
+                      self.card_ask_file):
                 try:
                     f.unlink(missing_ok=True)
                 except OSError:
@@ -860,7 +864,10 @@ class Booth:
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
                                         env={**base, "ROUNDLOCKER_FILE_LOG_ONLY": "1",
                                              "ROUNDLOCKER_READY_FILE": str(self.ready_file), **self._expect,
-                                             **({"ROUNDLOCKER_MUTE_FILE": str(self.mute_file)} if self.paired else {})},
+                                             **({"ROUNDLOCKER_MUTE_FILE": str(self.mute_file),
+                                                 "ROUNDLOCKER_CARD_FILE": str(self.card_file),
+                                                 "ROUNDLOCKER_CARD_ASK_FILE": str(self.card_ask_file)}
+                                                if self.paired else {})},
                                         creationflags=NO_WINDOW)
             finally:
                 err.close()   # the child has its own handle
@@ -1156,6 +1163,16 @@ class Tray:
     def unmute(self, *_) -> None:
         self.booth.mute_file.unlink(missing_ok=True)
         self._refresh()
+
+    def last_card(self) -> bool:
+        """Paired: whether the booth has a last round's card to bring back (cloud_cards)."""
+        return (getattr(self, "cloud", None) is not None and self.booth.state in ("starting", "running")
+                and self.booth.card_file.exists())
+
+    def show_last_card(self, *_) -> None:
+        """The last round's card, back on the screen (the booth takes it up within a few seconds)."""
+        self.booth.card_ask_file.parent.mkdir(parents=True, exist_ok=True)
+        self.booth.card_ask_file.touch()
 
     def get_commentary(self, *_) -> None:
         if url := web_billing_url(self.cloud):
@@ -2215,6 +2232,7 @@ class Tray:
             item("Warnings", pystray.Menu(warning_items), visible=lambda _: bool(warnings())),
             item("Open RoundLocker Cloud" if self.cloud else "Open the stats page", safe(self.open_stats),
                  default=True, enabled=lambda _: bool(self.stats_url)),
+            item("Show last round's card", safe(self.show_last_card), visible=lambda _: self.last_card()),
             sep,
             item("Restart the booth", safe(self.restart_booth)),
             item(lambda _: "Turn the AI booth off" if self._commentary_on() else "Turn the AI booth on",
@@ -2363,7 +2381,7 @@ class Tray:
                 threading.Thread(target=self._safe(self.ask_for_keys), daemon=True).start()
             if news := self.booth.news():
                 self.notify(news[:250])
-            now = (self.booth.state, self._light(), self.status(), self.commentary_says())
+            now = (self.booth.state, self._light(), self.status(), self.commentary_says(), self.last_card())
             if now != last:
                 last = now
                 self._refresh()
