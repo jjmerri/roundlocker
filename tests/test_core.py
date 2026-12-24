@@ -2743,6 +2743,8 @@ def test_scenery_requires_the_targets_first_touchdown(course, hole, material, po
 
 @pytest.mark.parametrize("folder,version,hole,point", [
     ("HiddenValley", 16, 7, (1020, 28.4, 716)),
+    ("HiddenValley", 53, 4, (715, 23.9, 674)),
+    ("HiddenValley", 53, 4, (718, 26.8, 562.5)),
     ("KingstonFairways", 28, 15, (773.6, 10.4, 623.6)),
     ("KingstonFairways", 28, 18, (594.6, 9.2, 1235.6)),
 ])
@@ -2762,9 +2764,11 @@ def test_bird_age_requires_a_matching_split_material_course(tmp_path, folder, ve
     assert scenery.contact(young, folder, card) == "gosling"
     assert scenery.contact(replace(young, landed_code=2), folder, card) is None
     assert scenery.contact(replace(young, land=(770, 10, 621)), folder, card) is None
+    # Hole 4's families arrived with the split materials, so an older build has no goose there.
+    neutral = None if hole == 4 else "goose"
     for uncertain in (None, replace(card, version=version - 1), replace(card, folder="Other"),
                       replace(card, name_unsure=True)):
-        assert scenery.contact(adult, folder, uncertain) == "goose"
+        assert scenery.contact(adult, folder, uncertain) == neutral
         assert scenery.contact(young, folder, uncertain) is None
 
 
