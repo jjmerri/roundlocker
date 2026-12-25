@@ -150,7 +150,8 @@ file by hand.
   rating and slope, par and stroke index for that tee, and the format's handicap settings. A league
   round then gives strokes exactly as Squabbit does: a USGA course handicap where the format uses
   one, the format's percentages (one-ball shares summed before rounding), the max index and max
-  hole score, and Squabbit's stroke index for the holes played. Re-run it when a new season's
+  hole score (alternate shot's capped before strokes, whatever its setting says, as Squabbit's
+  leaderboard has it), and Squabbit's stroke index for the holes played. Re-run it when a new season's
   weeks are set up; cards saved for a different invite code are ignored.
   `python -m commentator squabbit --validate [--invite CODE]` recomputes every team's net on a
   season's leaderboards with these rules (2025: 108 of 108 match). Squabbit stays the source of

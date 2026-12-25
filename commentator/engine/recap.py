@@ -251,7 +251,19 @@ class RecapMixin:
                     if not card:
                         rounds = client.tournament_rounds(t["_id"])
                         card = week_card(t, rounds[0]) if rounds else None
-                    return squabbit_holes(t, client.league_rounds(league["_id"]), card, self.league) if card else {}
+                    if not card:
+                        return {}
+                    rounds = client.league_rounds(league["_id"])
+                    got = squabbit_holes(t, rounds, card, self.league)
+                    off = [t for t, n in theirs.items() if t in got and sum(got[t].values()) != n]
+                    if off and (rule := (card.get("handicap") or {}).get("max_hole_score")):
+                        # (Squabbit's net is the official one: its max hole score taken the other way, gross
+                        # for net, where that's what adds up to it)
+                        other = {**card, "format": None, "handicap": {**card["handicap"], "max_hole_score": {
+                            **rule, "isGross": not (rule.get("isGross") or card.get("format") == "alternate")}}}
+                        again = squabbit_holes(t, rounds, other, self.league)
+                        got.update({t: again[t] for t in off if t in again and sum(again[t].values()) == theirs[t]})
+                    return got
 
             try:
                 got = await asyncio.wait_for(asyncio.to_thread(fetch), timeout=self.cfg.squabbit.timeout_seconds)
@@ -261,6 +273,10 @@ class RecapMixin:
                 log.warning("League recap: Squabbit hole scores fetch failed (%s); the story leaves those teams out", e)
         out.update({t: holes for t, n in theirs.items()
                     if (cached := self._recap_holes.get((week, t))) and cached[0] == n and (holes := cached[1])})
+        if wrong := [f"{e.team} ({sum(out[e.team].values()):+d} by its card, {e.net:+d} official)" if e.team in out
+                     else f"{e.team} (no card)" for e in posted if sum(out.get(e.team, {}).values()) != e.net or e.team not in out]:
+            log.warning("League recap of week %s: no hole by hole story or leaderboard, these teams' cards "
+                        "don't add up to their results: %s", week, ", ".join(wrong))
         return out
 
     async def _write_recap(self, facts: dict, clips: list[dict]) -> dict | None:

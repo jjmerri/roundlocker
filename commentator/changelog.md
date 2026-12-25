@@ -4,6 +4,14 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.208
+
+### Stats page
+- The week 3 league recap lost its leaderboard and its story of how the week was won. Fixed: alternate shot blow-up holes are now capped the way Squabbit's leaderboard caps them, so our net scores match it.
+
+### Booth
+- Alternate shot net scores during a round now cap a blow-up hole the way Squabbit does.
+
 ## 0.1.207
 
 ### Stats page
