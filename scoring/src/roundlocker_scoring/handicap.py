@@ -14,7 +14,8 @@ These rules reproduce every 2025 team result on Squabbit's leaderboards (the app
 
 A week card is a plain dict: {"tee": {"rating", "slope"}, "par": {"<hole>": par}, "handicap":
 {"use_course_handicap": bool, "allowances": [fractions] | None, "max_index": float | None,
-"max_hole_score": {"doublePar", "amountOverPar", "isGross"} | None}}.
+"max_hole_score": {"doublePar", "amountOverPar", "isGross"} | None}}, and "format" (one of the below)
+where it's known: alternate shot's max hole score is capped its own way (hole_cap).
 
 Formats: "best_ball", "aggregate", "scramble" and "alternate" (the last two play one team ball).
 
@@ -74,7 +75,9 @@ def allocate(strokes: int, order: list[int]) -> dict[int, int]:
 
 
 def hole_cap(card: dict[str, Any], par: int, strokes: int) -> int | None:
-    """The most a hole can count for, gross, under the format's max hole score (e.g. net par + 4)."""
+    """The most a hole can count for, gross, under the format's max hole score (e.g. net par + 4).
+    Alternate shot's is always gross: Squabbit's leaderboard caps it before the strokes come off,
+    even where the format's setting says net (2026 week 3, both teams it made a difference to)."""
     rule = (card.get("handicap") or {}).get("max_hole_score") or {}
     if rule.get("doublePar"):
         cap = 2 * par
@@ -82,7 +85,7 @@ def hole_cap(card: dict[str, Any], par: int, strokes: int) -> int | None:
         cap = par + int(rule["amountOverPar"])
     else:
         return None
-    return cap if rule.get("isGross") else cap + strokes
+    return cap if rule.get("isGross") or card.get("format") == "alternate" else cap + strokes
 
 
 def strokes_for(card: dict[str, Any], indexes: list[float], holes: list[int], team_ball: bool,

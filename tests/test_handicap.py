@@ -176,3 +176,54 @@ def test_round_uses_the_week_card(tmp_path):
     p = Round(league=league, gspro_players=["Mike"], course="Test Links", scheduled_format=None, holes=9,
               start_hole=10, schedule=data["schedule"][0], is_league=False)
     assert p.week_card is None and copy.deepcopy(p.par) == {}
+
+
+# 2026 week 3, alternate shot at The Ancient Course: its par and stroke index, and a max hole score set as net.
+WEEK3 = {"week": 3, "format": "alternate", "holes": 18, "start_hole": 1, "tee": {"rating": None, "slope": None},
+         "par": {str(h): p for h, p in enumerate([4, 4, 4, 4, 5, 4, 4, 3, 4, 4, 3, 4, 4, 5, 4, 4, 4, 4], 1)},
+         "index": {str(h): i for h, i in enumerate([11, 3, 7, 1, 13, 9, 5, 15, 17, 18, 6, 14, 2, 12, 8, 10, 4, 16], 1)},
+         "handicap": {"use_course_handicap": False, "allowances": [0.25, 0.2, 0.15, 0.1], "max_index": None,
+                      "max_hole_score": {"doublePar": False, "isGross": False, "amountOverPar": 4}}}
+BLOW_UPS = [([55.3, 37.4], [9, 9, 6, 7, 10, 7, 6, 5, 5, 5, 6, 5, 9, 9, 8, 6, 8, 8], 32),
+            ([20.1, 11.1], [4, 5, 5, 7, 7, 5, 4, 4, 3, 4, 4, 4, 5, 7, 7, 5, 9, 6], 15)]
+
+
+def _pair(indexes, scores, tid="t3"):
+    return [{"userId": u, "tournamentId": tid, "userHandicap": i, "numHoles": 18, "startingHole": 1,
+             "holeScoresV2": {str(h): s for h, s in enumerate(scores, 1)}} for u, i in zip("ab", indexes)]
+
+
+@pytest.mark.parametrize("indexes, scores, official", BLOW_UPS)
+def test_alternate_shots_max_hole_score_is_gross_as_squabbits_leaderboard_has_it(indexes, scores, official):
+    assert H.team_net(WEEK3, _pair(indexes, scores), "AlternateShot") == official
+
+
+@pytest.mark.parametrize("fmt, official, fits", [("alternate", 32, True), (None, 32, True), ("alternate", 36, True),
+                                                 ("alternate", 20, False)])
+def test_a_recaps_cards_add_up_to_squabbits_net_by_either_cap_else_say_so(monkeypatch, caplog, fmt, official, fits):
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from commentator import squabbit
+    from commentator.board import Board, Entry
+    from commentator.engine.recap import RecapMixin
+
+    league = League({"squabbit_invite": "ABC", "teams": [{"name": "Aces", "players": [
+        {"name": "Ann", "squabbit_id": "a"}, {"name": "Bob", "squabbit_id": "b"}]}]})
+    league.week_cards = {3: {**WEEK3, "format": fmt}}
+    t = {"_id": "t3", "name": "Week 3 - Alternate", "formatsV2": {"f": {
+        "formatType": "AlternateShot", "teams": {"tm": {"name": "Aces", "userIds": ["a", "b"]}}}}}
+
+    class Client:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def league_by_invite(self, invite): return {"_id": "l"}
+        def tournaments(self, league_id): return [t]
+        def league_rounds(self, league_id): return _pair(*BLOW_UPS[0][:2])
+
+    monkeypatch.setattr(squabbit, "SquabbitClient", Client)
+    booth = NS(store=NS(week_holes=lambda schedule: {}), league=league, _recap_holes={},
+               cfg=NS(squabbit=NS(timeout_seconds=5)))
+    got = asyncio.run(RecapMixin._week_holes(booth, Board({3: [Entry("Aces", official)]}, league, None), 3))
+    assert (sum(got["Aces"].values()) == official) is fits
+    assert ("Aces (+32 by its card, +20 official)" in caplog.text) is not fits
