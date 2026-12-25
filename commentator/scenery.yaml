@@ -19,15 +19,14 @@ events:
           - [[1025.4, 27.4, 712.9], [1034.3, 29.8, 725.8]]
       - &hidden4
         courses: [HiddenValley, Hidden Valley, Hidden Valley Championship Course]
-        min_version: 53  # the first build with these four families
+        min_version: 53  # the first build with these families
         hole: 4
         material: 3
-        # Three families by the water and one farther up. They stand on fairway and rough, never deep rough.
+        # Three families by the water. They stand on fairway and rough, never deep rough.
         boxes:
           - [[712.6, 23.1, 670.9], [718.7, 24.9, 677.8]]
           - [[707.9, 25.8, 641.1], [716.1, 27.5, 644.0]]
           - [[704.9, 25.0, 603.3], [711.8, 27.0, 609.5]]
-          - [[713.9, 25.8, 561.1], [722.1, 27.9, 564.0]]
       - &kingston15
         courses: [KingstonFairways, Kingston Fairways]
         min_version: 28

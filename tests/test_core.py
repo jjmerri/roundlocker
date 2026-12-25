@@ -2744,7 +2744,7 @@ def test_scenery_requires_the_targets_first_touchdown(course, hole, material, po
 @pytest.mark.parametrize("folder,version,hole,point", [
     ("HiddenValley", 16, 7, (1020, 28.4, 716)),
     ("HiddenValley", 53, 4, (715, 23.9, 674)),
-    ("HiddenValley", 53, 4, (718, 26.8, 562.5)),
+    ("HiddenValley", 53, 4, (712, 26.6, 642.5)),
     ("KingstonFairways", 28, 15, (773.6, 10.4, 623.6)),
     ("KingstonFairways", 28, 18, (594.6, 9.2, 1235.6)),
 ])
