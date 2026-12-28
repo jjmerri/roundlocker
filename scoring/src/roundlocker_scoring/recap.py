@@ -124,6 +124,8 @@ def race(facts: dict) -> dict | None:
     for i, h in enumerate(holes):
         best = min(after[i].values())
         leaders = {t for t in teams if after[i][t] == best}
+        if not prev and len(leaders) == len(teams):   # (level since the start: no one has led yet)
+            continue
         lost = [t for t in teams if t in prev - leaders]
         if len(leaders) == 1 and leaders != prev:
             (t,) = leaders
@@ -268,10 +270,11 @@ def storylines(facts: dict, story: dict) -> list[dict]:
     prev: set[str] = set()
     for i, h in enumerate(holes):
         lead = {t for t in teams if after[i][t] == min(after[i].values())}
-        if i or len(lead) < len(teams):
-            for t in lead:
-                if t not in prev or (len(lead) == 1 and len(prev) > 1):
-                    turned[(t, h)] = "gain"
+        if not prev and len(lead) == len(teams):   # (level since the start: no lead to take or lose yet)
+            continue
+        for t in lead:
+            if t not in prev or (len(lead) == 1 and len(prev) > 1):
+                turned[(t, h)] = "gain"
         gave = prev - lead or (prev if len(prev) == 1 and len(lead) > 1 else set())   # (a sole lead shared: given up)
         for t in gave:
             turned[(t, h)] = "cost"
@@ -370,9 +373,14 @@ def _hole_net(v: int) -> str:
 
 def standing(story: dict, team: str, i: int) -> str:
     """Where `team` stood after the race's i-th hole (i -1: before the first): its running net and
-    place, "leading by 2" / "tied for the lead" / "3rd, 2 back"."""
-    run = story["after"][i] if i >= 0 else {t: 0 for t in story["teams"]}
+    place, "leading by 2" / "tied for the lead" / "3rd, 2 back". Everyone starts level: until a hole
+    separates the teams, there's no lead to share."""
+    if i < 0:
+        return "yet to play a hole, everyone level"
+    run = story["after"][i]
     mine = run[team]
+    if all(len(set(r.values())) == 1 for r in story["after"][:i + 1]):
+        return f"{_net(mine)}, level with the whole field (no one has led yet)"
     best_other = min(v for t, v in run.items() if t != team)
     if mine < best_other:
         where = f"leading by {best_other - mine}"
@@ -748,6 +756,8 @@ def prompt(facts: dict, clips: list[dict], names: dict[str, str]) -> tuple[str, 
            f"- The last {tied} clips are the co-winners' finishes, one each: call the tie for the win over "
            "them, each team's share of it over its own, and nowhere before them. " if tied else "- ")
         + "On a clip whose shot didn't finish its hole, the hole's result is still to come: don't call it as done.\n"
+        + ("- Every team starts level, so there's no lead, shared lead or tie to talk of until a hole has "
+           "separated them: on the first hole, set up the shot, not the standings.\n" if story else "")
         + "- Never tease or promise a shot or moment no clip shows. A team with no clip gets a word only "
         "where the story needs it: the intro, the outro, or catching up on what happened off camera.\n"
         + "Trade lines between the commentators, as they do live. Use only the facts here: no other scores, "

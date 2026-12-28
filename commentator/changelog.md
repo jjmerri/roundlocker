@@ -4,6 +4,11 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.210
+
+### Stats page
+- The league recap no longer talks about a shared lead on the first hole: everyone starts level, so there's no lead until a hole separates the teams.
+
 ## 0.1.209
 
 ### Booth

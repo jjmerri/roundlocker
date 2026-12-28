@@ -50,7 +50,7 @@ __all__ = ["BOARD_ROWS", "BUILD", "CARD_LEAD", "CARD_WORDS", "CATCH_UP_WORDS", "
            "cut_finishes", "finishes_to_cut", "footage", "key_of", "load", "make_clips", "net_card", "parts", "prompt", "publish", "race", "reel_playlist", "schema", "script",
            "standing", "timeline", "turn_moments", "wav", "week_facts", "with_finishes"]
 
-BUILD = 6               # how a recap's made: a change to it builds every recap again
+BUILD = 7               # how a recap's made: a change to it builds every recap again
 
 
 def key_of(facts: dict) -> str:
