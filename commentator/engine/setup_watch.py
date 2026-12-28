@@ -250,6 +250,7 @@ class SetupWatchMixin:
                     self._sync_leagues("course list")   # (paired: on arriving at it)
                     self._setup_shown()   # (a load before it backed out of)
             self._on_course_list = on_list
+            self._note_practice_list(gate.get("course_select", ""), on_list)
             last_play, seen_play = seen_play, play_course
             if held:
                 if not play_course:

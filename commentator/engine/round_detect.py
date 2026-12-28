@@ -248,6 +248,7 @@ class RoundDetectMixin:
         the last word."""
         if _practice_toolbar(player_text):
             on = True
+            self._live_practice()   # (each sighting: the flag stays set from one practice to the next)
         elif player_text and shot_number is not None:
             on, self._round_box_seen = False, True
         else:

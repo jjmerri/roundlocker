@@ -12,6 +12,8 @@ from .common import log
 # the setup screen was last seen (and the last shot): a setup left for the menus, or GSPro closed, isn't
 # a round on its way, and in cloud mode every minute on air counts against the account's allowance.
 PREROLL_IDLE_SECONDS = 5 * 60
+# Practice mode on screen with the booth's stream still on: OBS is asked to stop no more often than this.
+PRACTICE_STOP_RETRY_SECONDS = 30
 
 
 class LiveMixin:
@@ -120,7 +122,7 @@ class LiveMixin:
 
     def _live_round_start(self) -> None:
         self._live_last_shot, self._live_resume_on_shot = time.monotonic(), False
-        self._live_prerolled = self._live_preroll_stopped = False
+        self._live_prerolled = self._live_preroll_stopped = self._live_practice_setup = False
         self._live_gen += 1
         if not (self._live_on() and self.cfg.live.with_rounds):
             return
@@ -136,8 +138,11 @@ class LiveMixin:
         """On the setup screen for a course: on air now, so a tee shot struck the moment the course
         loads (before the round's own start, a few seconds on) is on the recording. Straight from the
         last round, its stream stays on. No round following, the idle stop takes it off again (and a
-        recording with no shots isn't kept)."""
+        recording with no shots isn't kept). Not for practice mode's setup: practice is never streamed."""
         if not (self._live_on() and self.cfg.live.with_rounds) or self._round_on():
+            return
+        if self._live_practice_setup:
+            self._live_preroll_stopped = True   # (backed out to a round's setup: _live_setup_up puts it on air)
             return
         try:
             loop = asyncio.get_running_loop()
@@ -166,7 +171,10 @@ class LiveMixin:
 
     def _live_setup_up(self) -> None:
         """The setup screen is up (each poll that reads its Play button): a round may still follow, so a
-        setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again."""
+        setup's stream stays on. Back on it after the pre-round stop took that stream off, on air again.
+        Practice mode's setup screen isn't a round on its way."""
+        if self._live_practice_setup:
+            return
         self._live_setup_at = time.monotonic()
         if self.live_cloud is not None:
             self.live_cloud.setup_seen()   # (its link requests say so; a stream it refused as idle asked again)
@@ -174,6 +182,50 @@ class LiveMixin:
         if self._live_preroll_stopped and not self._round_on() and time.monotonic() >= self._live_restart_at:
             log.info("Live stream: back on the setup screen, on air again")
             self._live_preroll()
+
+    def _note_practice_list(self, title: str, on_list: bool) -> None:
+        """Which course list GSPro's setup screen comes from, by the title at its top left: practice mode's
+        ("ON COURSE PRACTICE") leads to the same setup screen as a round's. A round's list (`on_list`) or
+        the main menu ("GSPRO") ends it; anything else read there (the setup screen's own title) says
+        nothing. Wrongly set, a round's stream only waits for the round's start."""
+        title = " ".join(title.lower().split())
+        if "practice" in title:
+            if not self._live_practice_setup:
+                log.info("GSPro's practice course list is up: no live stream for its setup")
+            self._live_practice_setup = True
+            if self._live_prerolled and not self._round_on():
+                self._live_practice()   # (a round's setup backed out of: its stream isn't for practice's)
+        elif on_list or title == "gspro":
+            self._live_practice_setup = False
+
+    def _live_practice(self) -> None:
+        """Practice mode is on screen: the booth's stream (a setup's, or a round's left for practice) goes
+        off air at once. One started by hand is left on."""
+        now = time.monotonic()
+        if not (self._live_booth_on and self._live_on() and self.cfg.live.with_rounds) \
+                or now - self._live_practice_at < PRACTICE_STOP_RETRY_SECONDS:
+            return
+        if self._live_prerolled and not self._live_preroll_owned:
+            return   # (on by hand before the setup screen came up)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._live_practice_at = now
+        if self._live_stop_task and not self._live_stop_task.done():
+            self._live_stop_task.cancel()   # (the last round's: it mustn't stop one started by hand after this)
+        self._live_resume_on_shot = self._round_on()   # (a round still open: its next shot puts it back on)
+        gen = self._live_gen
+
+        async def stop() -> None:
+            log.info("Live stream: GSPro is in practice mode, stopping it")
+            if await self._live_call("stop") is None:
+                return   # (OBS didn't answer: tried again PRACTICE_STOP_RETRY_SECONDS on)
+            self._live_practice_at = float("-inf")
+            if gen == self._live_gen and self._live_prerolled:
+                # A round's setup screen seen again puts its stream back on.
+                self._live_preroll_stopped, self._live_prerolled = True, False
+        loop.create_task(stop(), name="live-practice")
 
     def _live_label(self) -> str | None:
         """The round on the stream, for the Round replays tab: course, then who's playing."""
