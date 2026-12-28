@@ -58,6 +58,27 @@ def test_the_week_told_as_one_tournament_picks_and_orders_the_clips():
     assert user.startswith(facts_text) and "voiced by Nigel and Duke" in user
 
 
+def test_a_level_start_is_no_shared_lead():
+    facts = _facts()
+    # Level through the 1st; Aces lead from the 2nd.
+    facts["holes"] = {"t1": {1: 0, 2: -1, 3: -1}, "t2": {1: 0, 2: 0, 3: -1}}
+    story = R.race(facts)
+    assert [(e["hole"], e["text"]) for e in story["events"] if "gained" in e] == [(2, "Aces take the lead after hole 2 at -1")]
+    assert [R.standing(story, "t1", i) for i in (-1, 0, 1)] == [
+        "yet to play a hole, everyone level", "E, level with the whole field (no one has led yet)", "-1, leading by 1"]
+    # Birdies had no lead to lose on 2.
+    turns = {(b["team"], b["hole"]): b["text"] for sl in R.storylines(facts, story) for b in sl["beats"]}
+    assert ("t1", 2) in turns and ("t2", 2) not in turns
+    shot = {"id": 1, "player": "Ann", "at": 5.0, "level": 9, "bad": False, "what": "Ann drives it close on 1", "hole": 1}
+    clips = R.choose(facts, {"t1": {"key": "r1", "moments": [shot]}})
+    user, facts_text = R.prompt(facts, clips, {"pbp": "Nigel"})
+    assert "Going to the hole: yet to play a hole, everyone level" in facts_text
+    assert "tied for the lead" not in facts_text.lower() and "Every team starts level" in user
+    # Caught later, it's a tie for the lead as ever.
+    facts["holes"] = {"t1": {1: -1, 2: 0, 3: -1}, "t2": {1: 0, 2: -1, 3: 0}}
+    assert R.standing(R.race(facts), "t1", 1) == "-1, tied for the lead"
+
+
 def test_a_storylines_beats_ask_for_the_shots_their_holes_swung_on():
     facts = _facts()
     lines = R.storylines(facts, R.race(facts))
