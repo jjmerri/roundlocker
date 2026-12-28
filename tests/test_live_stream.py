@@ -405,6 +405,108 @@ async def test_a_setup_screens_stream_stops_five_minutes_after_the_setup_is_left
     watch.cancel()
 
 
+async def test_practice_mode_is_never_streamed(tmp_path, monkeypatch):
+    from tests.test_round import _engine as make
+
+    calls = []
+
+    class FakeObs:
+        def __init__(self, *a):
+            pass
+
+        def start(self):
+            calls.append("start")
+            return True
+
+        def stop(self):
+            calls.append("stop")
+            return True
+    monkeypatch.setattr(live_stream, "Obs", FakeObs)
+    eng = make(tmp_path)
+    eng.cfg.source.type = "connector_log"
+    eng.cfg.publish.bucket = "bkt"
+    eng.cfg.live.enabled = True
+    toolbar = "ROUND QUICK EDIT CTP"
+
+    # GSPro's practice list, then its setup screen (titled as a round's is): nothing goes on air.
+    eng._note_practice_list("ON COURSE PRACTICE", False)
+    eng._note_practice_list("ROUND SETTINGS", False)
+    eng._note_practice_list("", False)
+    eng._live_preroll_stopped = True      # (an earlier setup's stream was stopped)
+    eng._live_preroll()
+    eng._live_setup_up()
+    await asyncio.sleep(0.05)
+    assert calls == []
+
+    # Back through the main menu to a round's list: on air from its setup screen, as ever.
+    eng._note_practice_list("GSPRO", False)
+    eng._note_practice_list("LOCAL MATCH", True)
+    eng._live_preroll()
+    await _until(lambda: eng._live_booth_on)
+    assert calls == ["start"]
+
+    # The practice list missed: practice's own toolbar takes the stream off, though the booth already
+    # had GSPro in practice mode (the flag outlives the last practice). Once, however often it's read.
+    eng._practice = True
+    eng._note_practice(toolbar, None)
+    eng._note_practice(toolbar, None)
+    await _until(lambda: calls == ["start", "stop"])
+    await _until(lambda: eng._live_preroll_stopped)
+    eng._note_practice(toolbar, None)
+    await asyncio.sleep(0.05)
+    assert calls == ["start", "stop"] and not eng._live_booth_on
+
+    # On by hand (OBS already on when the setup screen came up): left alone.
+    calls.clear()
+    eng._live_practice_at = float("-inf")
+    monkeypatch.setattr(FakeObs, "start", lambda self: calls.append("start") or False)
+    eng._live_preroll()
+    await _until(lambda: calls == ["start"])
+    await asyncio.sleep(0.05)
+    eng._live_booth_on = True             # (even were it tracked as the booth's output)
+    assert eng._live_prerolled and not eng._live_preroll_owned
+    eng._note_practice(toolbar, None)
+    await asyncio.sleep(0.05)
+    assert calls == ["start"]
+
+    # A round's own stream, its sign-off's stop still to come: off now, and that stop goes with it.
+    calls.clear()
+    eng._live_prerolled = False
+    eng._live_stop_task = pending = asyncio.create_task(asyncio.sleep(60))
+    eng._note_practice(toolbar, None)
+    await _until(lambda: calls == ["stop"])
+    await _until(pending.cancelled)
+
+
+async def test_the_setup_watch_tells_practices_setup_from_a_rounds(tmp_path):
+    from tests.test_round import _engine as make, _players_tab, _run_setup_watch
+
+    practice, match = [{"course_select": "ON COURSE PRACTICE"}] * 3, [{"course_select": "LOCAL MATCH"}] * 3
+    setup = [_players_tab("Pebble Beach", {1: "MikeD"})] * 3
+    for i, (reads, expected) in enumerate((
+            (practice + setup, []),
+            (match + setup, ["start"]),
+            (practice + setup + match + setup, ["start"]),      # practice backed out of, for a round
+            (match + setup + practice + setup, ["start", "stop"]),      # a round's setup left for practice
+            ((match + setup + practice) * 2 + setup, ["start", "stop"] * 2))):   # twice, moments apart
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        eng = make(folder)
+        eng.cfg.source.type = "connector_log"
+        eng.cfg.publish.bucket = "bkt"
+        eng.cfg.live.enabled = True
+        calls = []
+
+        async def call(what, adopt=False, calls=calls, eng=eng):
+            calls.append(what)
+            eng._live_booth_on = what == "start"
+            return True
+        eng._live_call = call
+        await _run_setup_watch(eng, reads, until=lambda p, e=eng, n=len(reads): e.screen.i > n + 2, polls=1000)
+        await asyncio.sleep(0.05)
+        assert calls == expected, i
+
+
 def _obs_zip(tmp_path):
     import hashlib
     import io

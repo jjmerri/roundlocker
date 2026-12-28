@@ -4,6 +4,11 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.209
+
+### Booth
+- Practice mode no longer goes out on the live stream. Setting up a practice session used to put it on air for five minutes or more.
+
 ## 0.1.208
 
 ### Stats page
