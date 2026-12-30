@@ -133,10 +133,8 @@ to an issue; they show player names, so look them over first.
 
 The booth reads GSPro's log lines and its HUD, so a GSPro update, a new monitor
 or a re-picked data tile can quietly break it. Checks run at startup and at every round start: the
-files it follows exist, and GSPro's view is a size a clean round has been read at (a projector or a
-windowed GSPro can switch between a few; each is flagged only until a round at it passes, and nothing
-is checked while GSPro isn't up). A GSPro update isn't flagged on its own: anything it breaks fails
-one of these checks.
+files it follows exist. A GSPro update or a new screen size isn't flagged on its own: anything it
+breaks fails one of these checks.
 After every round (quit rounds included) it checks the round's reads:
 - GSPro's log logged the shots, with every line kind the booth uses and no reworded lines.
 - The HUD's shot number, distance to the pin and lie were read at most setups.
