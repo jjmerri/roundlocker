@@ -4,6 +4,11 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.211
+
+### Booth
+- No more warning when GSPro's window or screen size changes. If a round's readings do go missing, the booth still warns about that.
+
 ## 0.1.210
 
 ### Stats page

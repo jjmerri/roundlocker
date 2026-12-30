@@ -774,10 +774,10 @@ class OverlayConfig(BaseModel):
 
 class HealthConfig(BaseModel):
     # Checks that the booth still reads GSPro the way it was built to (see commentator/health.py): the
-    # files it follows exist, the screen is a size a clean round was read at (checked at startup
-    # and every round start), and after each round, that the HUD reads, data tiles and log lines all
-    # came through. Anything off lights a warning chip on the ON AIR badge (hover it for the list,
-    # right-click to dismiss until something changes) and goes to log_dir/health.json.
+    # files it follows exist (checked at startup and every round start), and after each round, that the
+    # HUD reads, data tiles and log lines all came through. Anything off lights a warning chip on the
+    # ON AIR badge (hover it for the list, right-click to dismiss until something changes) and goes to
+    # log_dir/health.json.
     enabled: bool = True
     # Data tiles the booth needs on screen (labels as OCR reads them, lowercase). The carry tiles drive
     # the carry model and the reaction; Total Length says when the ball stopped.

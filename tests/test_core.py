@@ -1338,34 +1338,20 @@ async def test_cloud_voice_without_prevoice_keeps_branch_text_and_voices_it_as_i
     assert said[-1][0] == "prepared"
 
 
-def test_the_booth_checks_gspro_views_size_only_while_it_is_up_and_read(tmp_path):
-    from types import SimpleNamespace
+def test_change_warnings_saved_by_an_older_booth_are_cleared(tmp_path):
+    from commentator.health import Health
 
-    size = [(3840, 2160)]
+    (tmp_path / "health.json").write_text(json.dumps({"facts": {"screens_proven": ["3450x2160"]}, "issues": [
+        {"key": key, "level": "warn", "message": "changed", "since": "", "verify": True}
+        for key in ("changed.gspro_version", "changed.screen", "file.x")]}))
     cfg = Config(log_dir=str(tmp_path))
     engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=None,
                     live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=None,
-                    screen=SimpleNamespace(view_size=lambda: size[0]))
-    engine._health_checks("startup")
-    engine.health.clear_verified(screen=engine._view_size())
-    size[0] = (3450, 2160)
-    engine._health_checks("round start")
-    assert "3450x2160" in engine.health.get("changed.screen").message
-    size[0] = None                                       # GSPro closed: nothing checked
-    engine._health_checks("startup")
+                    health=Health(tmp_path / "health.json"))
     assert engine.health.get("changed.screen")
-    cfg.screen.ocr = False                               # nothing's read off the screen
     engine._health_checks("startup")
-    assert engine.health.get("changed.screen") is None
-
-
-def test_a_gspro_version_warning_saved_by_an_older_booth_is_cleared(tmp_path):
-    cfg = Config(log_dir=str(tmp_path))
-    engine = Engine(cfg=cfg, league=League.load("data/league.example.json"), source=None,
-                    live_llm=FakeLLM(cfg.llm.live), segment_llm=None, speech=None)
-    engine.health.raise_issue("changed.gspro_version", "warn", "GSPro's version changed", verify=True)
-    engine._health_checks("startup")
-    assert engine.health.get("changed.gspro_version") is None
+    assert not [k for k in engine.health.keys() if k.startswith("changed.")]
+    assert engine.health.get("file.x")               # its other issues are kept
 
 
 def test_usage_prices_openai_cached_tokens_and_summarizes_voice_cost_and_latency(tmp_path):

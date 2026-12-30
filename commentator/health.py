@@ -9,8 +9,7 @@ issue is open (hover for the list), and every change is logged and saved to `log
 with each round's report card appended to `log_dir/health-history.jsonl`.
 
 An issue is keyed (a re-check updates or clears it in place) and is either a `warn` (worth a look) or a
-`fail` (a read the booth depends on is broken). A `verify` issue (a new screen size) isn't broken
-yet, only unproven: the next round whose checks all pass clears it.
+`fail` (a read the booth depends on is broken).
 """
 
 from __future__ import annotations
@@ -27,9 +26,6 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 LEVELS = ("warn", "fail")
-PROVEN_SCREENS = "screens_proven"   # the GSPro view sizes a clean round was read at
-MAX_PROVEN_SCREENS = 20
-SCREEN_FLAGGED = "screen_flagged"   # a view size was ever flagged: from then on every unproven one is
 
 
 @dataclass
@@ -38,18 +34,15 @@ class Issue:
     level: str          # "warn" or "fail"
     message: str
     since: str          # local time it was first raised
-    verify: bool = False
 
 
 class Health:
-    """A thread-safe registry of open issues (the overlay reads it from its own thread), plus a few
-    remembered facts (the screen sizes the booth has read rounds at)."""
+    """A thread-safe registry of open issues (the overlay reads it from its own thread)."""
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else None
         self._lock = threading.Lock()
         self._issues: dict[str, Issue] = {}
-        self._facts: dict[str, object] = {}
         self._dismissed: frozenset = frozenset()
         self.last_round: dict | None = None
         self._listeners: list[Callable[[str, Issue | None], None]] = []
@@ -62,17 +55,17 @@ class Health:
             return
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            self._facts = dict(data.get("facts") or {})
-            self._issues = {i["key"]: Issue(**i) for i in data.get("issues") or []}
+            self._issues = {
+                i["key"]: Issue(i["key"], i["level"], i["message"], i["since"]) for i in data.get("issues") or []}
             self.last_round = data.get("last_round")
         except Exception:
             log.exception("Couldn't read %s; starting with a clean health state", self.path)
-            self._facts, self._issues = {}, {}
+            self._issues = {}
 
     def _save(self) -> None:
         if not self.path:
             return
-        data = {"updated": _now(), "facts": self._facts, "issues": [asdict(i) for i in self._issues.values()],
+        data = {"updated": _now(), "issues": [asdict(i) for i in self._issues.values()],
                 "last_round": self.last_round}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,13 +89,13 @@ class Health:
             except Exception:
                 log.exception("Health listener failed")
 
-    def raise_issue(self, key: str, level: str, message: str, verify: bool = False) -> None:
+    def raise_issue(self, key: str, level: str, message: str) -> None:
         assert level in LEVELS, level
         with self._lock:
             old = self._issues.get(key)
-            if old and (old.level, old.message, old.verify) == (level, message, verify):
+            if old and (old.level, old.message) == (level, message):
                 return
-            issue = Issue(key, level, message, old.since if old else _now(), verify)
+            issue = Issue(key, level, message, old.since if old else _now())
             self._issues[key] = issue
             self._save()
         (log.error if level == "fail" else log.warning)("HEALTH %s [%s]: %s", level.upper(), key, message)
@@ -120,43 +113,6 @@ class Health:
     def clear_prefix(self, prefix: str, keep: set[str] = frozenset(), why: str = "") -> None:
         for key in [k for k in self.keys() if k.startswith(prefix) and k not in keep]:
             self.clear(key, why)
-
-    def clear_verified(self, screen: str | None = None) -> None:
-        """A round's checks all passed: whatever was waiting to be proven by one is proven. `screen` is
-        GSPro's view size at the round's end: it's proven too when it's the one checked at its start. A
-        size that changed mid-round proves neither, and its warning stays up."""
-        with self._lock:
-            proved = bool(screen) and screen == self._facts.get("screen")
-            if proved:
-                proven = self._proven_screens()
-                if screen not in proven:
-                    self._facts[PROVEN_SCREENS] = (proven + [screen])[-MAX_PROVEN_SCREENS:]
-                    self._save()
-        for issue in self.issues():
-            if issue.verify and (proved or issue.key != "changed.screen"):
-                self.clear(issue.key, "a clean round since")
-
-    def _proven_screens(self) -> list[str]:
-        """The proven view sizes (the caller holds the lock). Once, from before sizes were remembered:
-        the last size, with no change waiting on it, was read clean."""
-        proven = self._facts.get(PROVEN_SCREENS)
-        if proven is None:
-            old, pending = self._facts.get("screen"), "changed.screen" in self._issues
-            proven = self._facts[PROVEN_SCREENS] = [old] if old and not pending else []
-            if pending:
-                self._facts[SCREEN_FLAGGED] = True
-        return list(proven)
-
-    def note_screen(self, size: str | None) -> tuple[str | None, list[str], bool]:
-        """Record GSPro's view size (None: just settle the proven sizes), returning the size before, the
-        proven sizes and whether a size was ever flagged, in one step so concurrent checks can't take
-        each other's size as proven."""
-        with self._lock:
-            proven, old = self._proven_screens(), self._facts.get("screen")
-            if size:
-                self._facts["screen"] = size
-            self._save()
-            return old, proven, bool(self._facts.get(SCREEN_FLAGGED))
 
     def keys(self) -> list[str]:
         with self._lock:
@@ -190,20 +146,7 @@ class Health:
             self._dismissed = self._signature()
         log.info("HEALTH chip dismissed until the issues change")
 
-    # ---- facts and reports --------------------------------------------------------------------
-
-    def fact(self, name: str) -> object:
-        with self._lock:
-            return self._facts.get(name)
-
-    def set_fact(self, name: str, value: object) -> object:
-        """Remember a fact, returning what it was before (None the first time)."""
-        with self._lock:
-            old = self._facts.get(name)
-            if old != value:
-                self._facts[name] = value
-                self._save()
-            return old
+    # ---- reports ------------------------------------------------------------------------------
 
     def record_round(self, report: dict) -> None:
         with self._lock:
@@ -232,24 +175,6 @@ def check_files(health: Health, paths: dict[str, str]) -> None:
             health.raise_issue(key, "fail", f"{name.replace('_', ' ')} not found at {path}")
         else:
             health.clear(key, "found")
-
-
-def check_screen(health: Health, size: str | None) -> None:
-    """GSPro's view size (`WxH`): a projector or a windowed GSPro can switch between a few sizes, so
-    only one no clean round has been read at is flagged, until a clean round proves it. None (GSPro's
-    view isn't up, so there's nothing it'd be read at) checks nothing."""
-    if not size:
-        return
-    old, proven, flagged = health.note_screen(size)
-    if size in proven:
-        health.clear("changed.screen", "read clean at this size before")
-    elif proven or flagged or (old is not None and old != size):
-        # Only a booth's very first size goes unflagged; once any was, every unproven one is.
-        reads = f"it has read rounds at {', '.join(proven)}" if proven else "no size is proven by a round yet"
-        health.set_fact(SCREEN_FLAGGED, True)
-        health.raise_issue("changed.screen", "warn",
-                           f"GSPro's view is {size}, a size the booth hasn't read a round at ({reads}): the "
-                           f"next round's checks will confirm it reads it", verify=True)
 
 
 @dataclass

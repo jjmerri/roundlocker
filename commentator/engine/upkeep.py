@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .common import log
 from .. import perf_log, report as problem_report
-from ..health import check_files, check_screen, evaluate_round, report_line
+from ..health import check_files, evaluate_round, report_line
 from ..hud import Hud
 from ..round import Round
 from ..sources.gspro_log import live_log
@@ -120,9 +120,8 @@ class UpkeepMixin:
             log.exception("Startup health check failed")
 
     def _health_checks(self, when: str) -> None:
-        """The files the booth follows exist, and the screen size is one the booth has read a clean round
-        at (a change raises a warning a clean round clears). A GSPro update isn't flagged itself: what it
-        breaks fails its own check."""
+        """The files the booth follows exist. A GSPro update or a new screen size isn't flagged itself:
+        what it breaks fails the round's checks."""
         h = self.health
         files = {}
         feed = type(self.source).__name__
@@ -132,26 +131,10 @@ class UpkeepMixin:
             files["connector log"] = self.cfg.source.connector_log
         check_files(h, files)
         h.clear("changed.gspro_version", "GSPro's version is no longer checked")   # saved by an older booth
-        if self.screen and self.cfg.screen.ocr:
-            check_screen(h, self._view_size())
-        else:
-            h.note_screen(None)   # settle the proven sizes first, so clearing this doesn't count as proof
-            h.clear("changed.screen", "the screen isn't read")
+        h.clear("changed.screen", "the screen size is no longer checked")            # likewise
         issues = h.issues()
         log.info("Health check (%s): GSPro %s; %s", when, self.gspro.version or "version unknown",
                  "; ".join(f"{i.level} {i.message}" for i in issues) if issues else "all clear")
-
-    def _view_size(self) -> str | None:
-        """GSPro's view size as `WxH`, or None without screen reading (no screen, or OCR off: nothing's
-        read off it, so its size can't break or prove anything) or while GSPro's view isn't up."""
-        if not self.screen or not self.cfg.screen.ocr:
-            return None
-        try:
-            size = self.screen.view_size()
-        except Exception:
-            log.exception("Couldn't read the screen size")
-            return None
-        return f"{size[0]}x{size[1]}" if size else None
 
     def _health_shot(self, before: Hud, after: Hud, is_putt: bool, ocr: bool) -> set[str]:
         """Count this shot's reads, and flag at once (not at round end) a data tile that never reads or
@@ -240,8 +223,7 @@ class UpkeepMixin:
 
     def _health_round_end(self, r: Round) -> None:
         """The post-round checkup: judge the round's reads, raise or clear the round's findings, and
-        keep the report card. A round whose checks all pass also proves a pending change (a new screen
-        size) didn't break anything."""
+        keep the report card."""
         h = self.health
         found, report = evaluate_round(self._hc, self.gspro.fires, dict(self.gspro.kinds), list(self.gspro.unparsed),
                                        self.cfg.health.required_tiles, self._log_truth,
@@ -252,7 +234,5 @@ class UpkeepMixin:
             h.raise_issue(key, level, msg)
         if report["checked"]:
             h.clear_prefix("round.", keep={k for k, _, _ in found}, why="passed this round")
-            if not found:
-                h.clear_verified(screen=self._view_size())
         h.record_round(report)
         log.info("Health checkup, round %s: %s", r.id, report_line(report))
