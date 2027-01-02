@@ -633,7 +633,7 @@ def rounds(db: sqlite3.Connection, context: str | None = None,
                                                         f["course_lengths"])
     lengths, started, kept, left, mulligans = f["lengths"], f["started"], f["kept"], f["left"], f["mulligans"]
     hole_putts, team_putts, sides = f["hole_putts"], f["team_putts"], f["sides"]
-    for r in db.execute("SELECT * FROM rounds WHERE 1=1" + _ctx(context) + " ORDER BY ended_at DESC, id DESC"):
+    for r in db.execute("SELECT * FROM rounds WHERE 1=1" + _ctx(context)):
         card = _card(_json(r["scores"]), _json(r["hole_pars"]))
         rnd = of_row.get(r["id"], r["id"])
         # Who played this side: on record since rounds kept it; before, the side itself when it's a
@@ -696,6 +696,8 @@ def rounds(db: sqlite3.Connection, context: str | None = None,
             # played on another PC (GSPro online): scored from this PC's log, so an estimate
             "online": bool(r["online"]),
         })
+    # Whole-round links open the first listed side, before the site loads the shot times.
+    out.sort(key=lambda s: (-s["round_end"], -s["round"], s["teed"] is None, s["teed"], s["id"]))
     return out
 
 

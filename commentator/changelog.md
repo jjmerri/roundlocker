@@ -4,6 +4,14 @@
 page: each release's heading is the version it ships in, newest first. "Stats page" items show on the
 stats page and in the app; "Booth" items only in the app. Plain words, one line each, for the players. -->
 
+## 0.1.212
+
+### Stats page
+- Rounds now list players in tee-off order and open on the first player to tee off.
+
+### Booth
+- You can reopen the last round's card from the tray menu with "Show last round's card".
+
 ## 0.1.211
 
 ### Booth

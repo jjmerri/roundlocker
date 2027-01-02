@@ -538,8 +538,8 @@ def test_each_side_has_when_it_teed_off_its_players_first_shot(tmp_path):
     db.commit()
     with stats_web.connect(path) as ro:
         # a team's is its first player's (or its own profile's); a side with no shot read has none
-        assert {r["side"]: r["teed"] for r in stats_web.rounds(ro)} == {"Ann": 15, "Bob": 12, "Team": 11, "Eve": None,
-                                                                         "Duo": 8}
+        assert [(r["side"], r["teed"]) for r in stats_web.rounds(ro)] == [
+            ("Duo", 8), ("Team", 11), ("Bob", 12), ("Ann", 15), ("Eve", None)]
 
 
 def test_a_round_has_its_tee_boxs_whole_course_length_from_the_course_file(tmp_path, monkeypatch):
@@ -694,7 +694,7 @@ def test_a_rounds_scorecard_shows_every_side_in_tee_order_with_the_one_shown_hig
       console.log(JSON.stringify({ loaded, before, rows }));""")
     got = _node(script)
     assert got["loaded"] == [6, 5, 7]   # by first shot; one without (an older round) after, as recorded
-    assert got["before"] == [5, 6, 7]   # details not read yet: as recorded
+    assert got["before"] == [7, 6, 5]   # keep the summary's order until the details arrive
     bob, ann = got["rows"]
     assert 'class="click" data-round="6"' in bob and "<td>Bob</td><td></td>" in bob   # joined on hole 2: no score on 1
     assert "<b>8</b>" in bob and "E</span>" in bob   # his total and to par over his own holes
@@ -2395,7 +2395,7 @@ def test_the_page_shows_the_league_file_s_names_for_courses_and_players(tmp_path
         r = ro.execute("SELECT course, side, team, players FROM rounds ORDER BY ended_at").fetchone()
         assert tuple(r) == ("Pebble Beach Golf Links", "Lucas Winker", "Winker", '["Lucas Winker","Pat O\'Neil"]')
         # A one-player team's name would only repeat its player's ("Pat O'Neil O'Neil"): none shown.
-        assert [(r["side"], r["team"]) for r in stats_web.rounds(ro)] == [("Pat O'Neil", None), ("Lucas Winker", "Winker")]
+        assert [(r["side"], r["team"]) for r in stats_web.rounds(ro)] == [("Lucas Winker", "Winker"), ("Pat O'Neil", None)]
         assert ro.execute("SELECT course FROM hole_layouts").fetchone()[0] == "Pebble Beach Golf Links"
         assert ro.execute("SELECT player FROM main.shots").fetchone()[0] == "Winks"   # the file is untouched
         named = stats_cache._stamp(ro)
