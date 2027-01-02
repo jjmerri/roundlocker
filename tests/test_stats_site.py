@@ -16,6 +16,7 @@ def _season(tmp_path):
     path = tmp_path / "season.db"
     Store(str(path)).close()
     db = sqlite3.connect(path)
+    db.execute("UPDATE sessions SET date = '2026-10-16' WHERE id = 1")
     db.execute("INSERT INTO sessions (id, started_at, date) VALUES (2, 100, '2026-10-17')")
     ts = 0
     for sid, player, club, lie, league in itertools.product((1, 2), ("Ann", "Bob"), ("DR", "7I", "PT"),
