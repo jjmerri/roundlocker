@@ -41,7 +41,9 @@ These are read only by the round's own page (`renderRound`) and its share card (
 
 `teed` is when the side hit its first shot of the round. The page lists a round's sides in that
 order (`roundSides`): the side picker, the scorecard's row per side (`sidesCard`) and the share card's.
-Before the details are read, the sides are in the order they were recorded.
+The summary lists rounds newest first and sides within each round in tee order, so opening a
+round defaults to the first side even before details load. A player-specific link still opens
+that player's side. Sides without a first shot come last, in recording order.
 
 These were checked against every use in `stats_web.html`. The Records tab's `longest_drive` is the
 records' own, not the round's.

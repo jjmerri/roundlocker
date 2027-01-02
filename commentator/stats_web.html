@@ -856,14 +856,13 @@ function scorecard(holes, replays) {
       `<td><b>${gross}</b>${toParOf(gross, par)}</td>`)}</tr></table>`;
 }
 
-// A round's sides in the order they teed off (each one's first shot, in its details), else as recorded.
+// Keep the summary's tee order while loading. Older summaries need sorting once the details arrive.
 function roundSides(round) {
-  const got = state.details[round], teed = s => {
-    const det = got && typeof got === "object" ? got[s.id] : null;
-    return det && det.teed != null ? det.teed : Infinity;
-  };
-  return state.data.rounds.filter(s => s.round === round)
-    .sort((a, b) => (teed(a) - teed(b)) || a.id - b.id);
+  const sides = state.data.rounds.filter(s => s.round === round);
+  const got = state.details[round];
+  if (!got || typeof got !== "object") return sides;
+  const teed = s => got[s.id]?.teed ?? Infinity;
+  return sides.sort((a, b) => (teed(a) - teed(b)) || a.id - b.id);
 }
 
 // Every side's scores on one card (`rows`: { id, name, card }, in tee order), the side shown (`on`)
